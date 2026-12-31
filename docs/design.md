@@ -155,3 +155,55 @@ The output is a flat program for hardware:
 
 Tests load the output with `qiskit.qasm3.loads` and check the numbers of qubits,
 clbits and operations. Qiskit and `qiskit-qasm3-import` are test-only dependencies.
+
+## Circuit test runner (`testing.py`, `ftqasm test`)
+
+Tests live inside circuit files as `#pragma expect ...` lines.
+- `ftqasm test PATH` runs every `expect` pragma in `PATH`, or in every `.qasm` file
+  under it, searched recursively.
+- It prints one line per assertion, `file:line: assertion: PASS`,
+  `... FAIL (reason)` or `... SKIP (needs Phase N)`, then a summary.
+- It exits with 1 if anything failed.
+- A file that does not parse or check counts as one failure.
+- Files without `expect` pragmas print nothing.
+- CI runs `ftqasm test examples/`.
+
+| Assertion | Passes when |
+|---|---|
+| `deterministic` | In a noiseless Stim simulation of 1000 shots (seed 0), every detector and observable is always 0. |
+| `qubits n` | The flattened program has exactly `n` qubits: the size of `qubit[N] q;` in the OpenQASM 3 output, counting declared qubits even if unused. |
+| `gateset g ...` | Every gate in the flattened program (after inlining) is in the list. Measurements, resets and barriers are not gates and are always allowed. Naming something that is not a built-in gate, such as `measure` or a custom gate, fails, because it can never appear in the flattened program. |
+| `equivalent path.qasm` | The two programs are equivalent, as below. `path` is relative to the file containing the pragma. |
+| `distance d`, `ft` | Skipped until Phase 8. |
+
+### How equivalence is checked
+
+- **Neither program has measurements, resets or conditional gates.** Both are
+  compiled to Stim and compared with `stim.Tableau.from_circuit`. This is exact
+  equivalence of the Clifford unitaries, up to global phase. Both programs must
+  declare the same number of qubits.
+- **Otherwise:**
+  - Both programs must declare the same numbers of detectors and observables.
+  - Both are compiled under the fixed reference noise model `depolarizing:0.001`,
+    and their detector error models are compared.
+  - Each model is first put in a canonical form: error mechanisms are keyed by
+    their sorted detector/observable targets, and repeated mechanisms are combined
+    with p = p₁(1−p₂) + p₂(1−p₁). The canonical models are then compared with
+    `stim.DetectorErrorModel.approx_equals` at atol 1e-9.
+  - The canonical form makes the comparison independent of the order Stim lists
+    the mechanisms in.
+
+**Limitation.** The second case tests "same detectors, same error behaviour under
+one noise model". That is weaker than full equivalence:
+- Two different circuits can have equal error models.
+- Equal error models under `depolarizing:0.001` do not imply equal models under
+  other noise.
+- Detectors are compared by index, so the two programs must declare them in the same
+  order.
+- It says nothing about non-Clifford parts, which Stim cannot simulate; those make
+  the check fail with "cannot compare".
+
+For example, `rep_code_d3.qasm` (loop and custom gate) and
+`rep_code_d3_unrolled.qasm` (written out by hand, with six syndrome bits instead of
+two) pass. A version with one CNOT's control and target swapped is still
+deterministic, but fails equivalence.
