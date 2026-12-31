@@ -214,6 +214,23 @@ def circuit_distance(circuit: ir.Circuit, noisy: stim.Circuit) -> Distance:
     return Distance(found, exhaustive, cross_checked=True)
 
 
+def logical_error_faults(noisy: stim.Circuit) -> list[Fault]:
+    """The faults of the shortest undetectable logical error Stim's search finds.
+
+    One representative fault per error mechanism. Empty if none is found.
+    """
+    try:
+        errors = noisy.search_for_undetectable_logical_errors(
+            dont_explore_detection_event_sets_with_size_above=SEARCH_MAX_DETECTION_EVENTS,
+            dont_explore_edges_with_degree_above=SEARCH_MAX_EDGE_DEGREE,
+            dont_explore_edges_increasing_symptom_degree=False,
+            canonicalize_circuit_errors=True,
+        )
+    except ValueError:
+        return []
+    return [_fault_at(e.circuit_error_locations[0]) for e in errors]
+
+
 def exhaustive_distance(
     dem: stim.DetectorErrorModel, max_faults: int = BFS_MAX_FAULTS
 ) -> int | None:
@@ -546,12 +563,12 @@ def _data_error(
 # --- the whole check -------------------------------------------------------------
 
 
-def check_ft(circuit: ir.Circuit) -> FtReport:
+def check_ft(circuit: ir.Circuit, skip_b: str | None = None) -> FtReport:
     """Run checks (a) and (b) and compute the circuit-level distance.
 
     The circuit must already have its detectors (see detectors.ensure_detectors).
-    Raises FtCheckError if it cannot be simulated, or if the two distance
-    computations disagree.
+    `skip_b` gives a reason to skip check (b). Raises FtCheckError if the circuit
+    cannot be simulated, or if the two distance computations disagree.
     """
     noisy = fault_circuit(circuit)
     notes: list[str] = []
@@ -566,7 +583,9 @@ def check_ft(circuit: ir.Circuit) -> FtReport:
         ]
         if value is None
     ]
-    if missing:
+    if skip_b is not None:
+        notes.append(f"check (b) skipped: {skip_b}")
+    elif missing:
         notes.append(f"check (b) skipped: needs {' and '.join(missing)}")
     else:
         assert circuit.code_distance is not None
