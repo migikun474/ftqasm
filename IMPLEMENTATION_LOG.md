@@ -5,7 +5,7 @@
 | 0. Scaffold | Complete |
 | 1. Lexer | Complete |
 | 2. Parser and AST | Complete |
-| 3. Semantic analysis | Not started |
+| 3. Semantic analysis | Complete |
 | 4. Lowering to IR | Not started |
 | 5. Back ends and noise models | Not started |
 | 6. Circuit test runner | Not started |
@@ -127,3 +127,54 @@ package, which fails on any Python version. The test was checked to fail before 
 - Pragma separators: spaces or commas.
 - An unknown `expect` assertion is an error.
 - `if` accepts only `== 1`.
+
+## Phase 3: Semantic analysis — 2026-12-31
+
+**Built:**
+- `src/ftqasm/semantic.py`: `analyze(program) -> Analysis(errors, registers, gates)`.
+  Errors are collected, de-duplicated by position and sorted.
+- Symbol tables: `Register(name, kind, size)` and `GateSignature(name, num_params,
+  num_qubits, definition)`, with the built-in gate table `BUILTIN_GATES`.
+- Gate bodies are checked in their own scope.
+- Every check in the plan, plus checks on register kinds, indexing rules, the
+  version and include, where declarations may appear, and an `if` bit measured
+  before use.
+- A constant folder (`evaluate`, `fold`) for Phase 4 to reuse.
+- `ftqasm check file.qasm` prints `file:line:col: error: ...` for every error and
+  exits with 1, or prints `file: no errors`.
+
+**How it works:** loops are walked once per iteration with the loop variable bound,
+so indices such as `q[r]` are range-checked with real values. The checker keeps a
+light measurement record: for each bit, the record positions it was measured into,
+and for each loop, the record position where each iteration started. Pragma
+references (`c[i]`, `@r`, `@r-k`) are checked against that record under the approved
+rule (the code before a loop counts as iteration `start - 1`). An error repeated
+across iterations is reported once, for the first iteration that has it, and its
+message names that iteration (`(at r = 3)`).
+
+**Files:** `src/ftqasm/semantic.py`, `src/ftqasm/cli.py`, `tests/test_semantic.py`,
+`tests/test_cli.py`, `docs/language.md` (new section "Semantic rules"),
+`examples/rep_code_d3.qasm`, `tests/test_lexer.py`.
+
+**Decisions** (also in `docs/language.md`):
+- Registers, gates and loop variables share one namespace, as in OpenQASM 3. Because
+  of this, the syndrome register `s` in `rep_code_d3.qasm` clashed with the built-in
+  `s` gate. It was renamed to `syn` (and the lexer test updated to match).
+- Gate names are global (hoisted), so the plan's cycle detection is meaningful.
+  Registers must be declared before use.
+- No broadcasting: a sized register used in a gate call, measurement or reset must be
+  indexed. `barrier q;` covers the whole register.
+- A single `bit b;` cannot be referenced from a pragma, because pragma syntax needs
+  an index.
+- The built-in gates are available with or without `include "stdgates.inc"`. Any
+  other include is an error.
+- An `if` condition bit must already have been measured. The plan allowed this check
+  in Phase 3 or Phase 4; doing it here gives a source-located error early.
+- Division by zero inside a custom gate body is found by folding the body with the
+  call's arguments, and is reported at the call site.
+- `@r-k` with k ≥ 2 is always an error. Every loop runs its first iteration, where
+  only one earlier iteration (the code before the loop) exists.
+
+**Verified:** `ruff check .`, `ruff format --check .`, `pytest` (204 tests) pass.
+`ftqasm check` reports no errors for every file in `examples/`. Each check has a
+failing example asserting the exact line, column and message.
