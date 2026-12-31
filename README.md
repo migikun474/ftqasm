@@ -21,8 +21,17 @@ The minimum viable product (Phases 0–5) is complete:
 - flat OpenQASM 3 output for hardware.
 
 Phase 6 adds `ftqasm test`, which runs the `#pragma expect` assertions written inside
-circuit files. Phase 7 infers detectors for circuits that declare none. Both are
-described in [docs/design.md](docs/design.md).
+circuit files. Phase 7 infers detectors for circuits that declare none. Phase 8 adds
+`ftqasm check --ft`, which finds single faults that break fault tolerance, such as
+hook errors, and computes the circuit-level distance. All are described in
+[docs/design.md](docs/design.md).
+
+```bash
+ftqasm check --ft examples/bad_hook_order.qasm
+```
+
+reports warnings at the CNOTs whose hook errors line up with a logical operator,
+and `distance: 2 (expected 3)`.
 
 See [IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md) for progress.
 

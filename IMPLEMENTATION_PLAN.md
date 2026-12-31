@@ -314,7 +314,7 @@ Goal: when a file has no `#pragma detector` lines, infer the detectors automatic
   - a flipped measurement result
 - **Dangerous fault:** a single fault that either
   - (a) flips a logical observable and no detector, or
-  - (b) leaves a data-qubit error that the code cannot correct, of weight above ⌊(d−1)/2⌋ where `d` is the code distance declared by `#pragma code_distance <d>`.
+  - (b) leaves a data-qubit error that the code cannot correct, of weight above ⌊(d−1)/2⌋ where `d` is the code distance declared by `#pragma code_distance <d>`. (Changed with the owner's approval in Phase 8: weight alone also flags the harmless perpendicular hooks of correct circuits, so (b) is reported when the error's effective weight, ignoring stabilizer parts, is above ⌊(d−1)/2⌋ and the fault is part of an undetectable logical error of fewer than d faults. See `docs/design.md`.)
 - If (b) needs information that is missing (which qubits are data qubits, or the code distance), skip it and report that it was skipped. Declare data qubits with `#pragma data_qubits q[0], q[2], ...`; add this pragma to the parser in this phase.
 
 ### Method
@@ -341,7 +341,7 @@ distance: 2 (expected 3)
 ### Example circuits to add
 
 - `surface_d3.qasm`, with a correct CNOT order
-- `bad_hook_order.qasm`, with a CNOT order known to cause hook errors
+- `bad_hook_order.qasm`, with a CNOT order known to cause hook errors (decided in Phase 8: Tomita & Svore's "same order for X and Z" case, in an X-basis memory, where its hook error breaks the logical Z chain)
 
 Before writing them, find the correct and the bad orderings in Tomita & Svore, *Low-distance surface codes under realistic quantum noise* (2014), or in another citable source, and cite the source in the example files. Do not invent an ordering and assert that it is correct.
 

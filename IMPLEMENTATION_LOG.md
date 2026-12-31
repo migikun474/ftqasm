@@ -10,7 +10,7 @@
 | 5. Back ends and noise models | Complete (minimum viable product) |
 | 6. Circuit test runner | Complete |
 | 7. Detector inference | Complete |
-| 8. Fault-tolerance check pass | Not started |
+| 8. Fault-tolerance check pass | Complete |
 | 9. Fault-tolerance-aware mapping | Not started |
 | 10. IBM hardware experiment | Not started |
 
@@ -433,3 +433,99 @@ until Phase 8 checks them.
 - Also tested: the missing-observable report, a GHZ circuit with no local
   candidates (reported, not guessed), non-Clifford input, detector placement, and
   `equivalent` with one side inferred.
+
+## Phase 8: Fault-tolerance check pass — 2027-01-01
+
+**Built:**
+- **Pragmas:** `#pragma data_qubits <qubits>` (indexed qubits, or a bare register
+  name for the whole register; repeatable) and `#pragma code_distance <d>` (once,
+  d ≥ 1). They go through the parser, AST (`DataQubits`, `CodeDistance`), semantic
+  checks and lowering, into the new `Circuit.data_qubits` and
+  `Circuit.code_distance` fields.
+- **`src/ftqasm/ft_check.py`:**
+  - `fault_circuit`: the IR as Stim, with a tagged noise channel after every
+    operation.
+  - Check (a), `undetected_logical_faults`: Stim's detector error model plus
+    `explain_detector_error_model_errors`.
+  - Check (b), `hook_faults`: each single fault is propagated with `FlipSimulator`
+    to the end of its round, then the approved rule is applied, using
+    `effective_weights` and `short_logical_symptoms`.
+  - `circuit_distance`: Stim's `search_for_undetectable_logical_errors`,
+    cross-checked by `exhaustive_distance`, a search over up to 4 faults for
+    circuits of at most 30 qubits. A disagreement raises `FtCheckError`.
+  - `check_ft`: runs everything and returns warnings grouped by source location.
+- **`ftqasm check --ft`:** prints warnings, notes and `distance: N (expected d)`.
+  It exits with 1 on a warning, or if the distance is below the declared code
+  distance.
+- **The runner:** `expect distance d` and `expect ft` are now implemented, so
+  nothing reports SKIP any more.
+- **Examples:**
+  - New `examples/bad_hook_order.qasm`: an X-basis memory using Tomita & Svore's
+    old CNOT order, with the citation in the file.
+  - `data_qubits` and `code_distance` added to `surface_d3`, `rep_code_d3` and
+    `rep_code_d5`.
+- **Docs:** a "Fault-tolerance check" section in `docs/design.md`, the new pragmas
+  in `docs/language.md`, and annotations on the plan for the two owner decisions.
+
+**Files:** `src/ftqasm/ft_check.py`, `src/ftqasm/ast.py`, `src/ftqasm/parser.py`,
+`src/ftqasm/semantic.py`, `src/ftqasm/lower.py`, `src/ftqasm/ir.py`,
+`src/ftqasm/cli.py`, `src/ftqasm/testing.py`, `examples/*.qasm`,
+`tests/test_ft_check.py` and additions to the parser, semantic, lowering, lexer and
+runner tests, `docs/design.md`, `docs/language.md`, `IMPLEMENTATION_PLAN.md`,
+`pyproject.toml`, `README.md`.
+
+**Dependencies:** none added. The `stim` requirement was raised from `>=1.13` to
+`>=1.15`, because the check relies on instruction tags and
+`CircuitErrorLocation.noise_tag`, which arrived in Stim 1.15. Tested with 1.16.0.
+
+**Owner decisions (asked together after the clear parts were built and measured):**
+1. **Check (b)'s rule.** The plan's literal rule ("weight above ⌊(d−1)/2⌋") flagged
+   58 places in the *correct* `surface_d3`. Correct CNOT orders still have weight-2
+   hooks, only perpendicular ones, and 74 of the flagged faults had no effect at
+   all, such as a fault that spreads to a whole stabilizer. That contradicted the
+   plan's own test, "correct order gives no warnings".
+   - **Chosen:** report a fault when the effective weight of its leftover error,
+     ignoring stabilizer parts, is above ⌊(d−1)/2⌋ **and** the fault is part of an
+     undetectable logical error of fewer than d faults.
+   - **Measured:** 0 warnings on the correct circuits, 6 on the bad one.
+   - **Also tried and rejected:** effective weight alone (16 false warnings), and
+     minimum-weight decoding of the leftover error, which depends on the decoder
+     (16–24 false warnings).
+2. **`bad_hook_order.qasm`:** the paper's exact old order ("same order for X and
+   Z"), in an X-basis memory, because its hook breaks the logical Z chain. A test
+   applies the paper's fix to the same file and gets distance 3 with no warnings,
+   so the two differ only in the CNOT order.
+
+**Other decisions:**
+- **Fault model:** a measurement gets both a flipped result (Stim `M(p)`, state
+  unchanged) and a Pauli after it. Resets get a Pauli after them. Feedback gates are
+  fault locations. Barriers and idling are not (the plan lists only gates, resets
+  and measurements).
+- **End of a round:** just before the first measurement after the fault (see
+  `checkpoint`). An earlier version read the error after the measurement block,
+  but in `surface_d3` the last round's ancilla block runs straight into the final
+  data measurements, so errors would have been read after they could still matter.
+- **Grouping:** warnings are grouped by gate-body statement, located at the first
+  call site and listing all call sites, so a gate used every round gives one warning
+  per CNOT.
+- **Search limits:** Stim's search runs with detection-event and edge-degree limits
+  of 8 and no symptom-degree truncation. The exhaustive cross-check confirms every
+  example's distance up to 4.
+- **`expect ft`** covers checks (a) and (b) only. A short distance is
+  `expect distance`'s job.
+
+**Verified:**
+- `ruff check .`, `ruff format --check .` and `pytest` (447 tests) pass.
+- `ftqasm test examples/` gives 25 passed, 0 failed, 0 skipped.
+- Circuit-level distances, from `ftqasm check --ft` and asserted in
+  `tests/test_ft_check.py`, with Stim and the exhaustive search agreeing:
+
+  | Example | Distance |
+  |---|---|
+  | `rep_code_d3` | 3 |
+  | `rep_code_d5` | 5 (exhaustive: none up to 4) |
+  | `surface_d3` | 3 |
+  | `bad_hook_order` | 2 |
+- The correct order gives no warnings. The bad order's warnings include `cx d1, z0`
+  and `cx d3, z1`, the second CNOTs of z0 and z1, with the classic hook fault I⊗Z
+  (a Z on the ancilla), at the right body lines and call sites.
