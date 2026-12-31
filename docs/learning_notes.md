@@ -139,3 +139,48 @@ but c[0] is not measured before the loop (at r = 0)
 ```
 
 Adding one `c[0] = measure q[0];` before the loop fixes it.
+
+## Phase 4: Lowering to IR
+
+**What this phase does.** The AST still looks like the source: loops, gate
+definitions, names like `syn[0]@r-1`. Back ends want something simpler, a straight
+list of instructions on numbered qubits. Lowering produces that list, the
+*intermediate representation* (IR). It unrolls every loop, replaces every custom gate
+with its body, numbers the qubits, and turns every detector into a list of
+measurement numbers.
+
+**The one idea to explain in an interview: the measurement record.** Every
+measurement the circuit makes gets the next number: rec[0], rec[1], and so on. A
+detector is just a set of those numbers whose results must XOR to 0 when there is no
+noise. In a loop, `syn[0]` is re-measured every round, so the *name* is ambiguous but
+the *record number* is not. Stim uses the same idea: its `DETECTOR rec[-1] rec[-3]`
+counts backwards from the latest measurement. Phase 5 converts our absolute numbers to
+that relative form.
+
+A second idea: **inlining with substitution.** Calling `zz_check d[0], d[1], a[0]`
+binds the body's `x, y, anc` to qubits 0, 1, 3 and copies the body. Each copied
+operation remembers both the call site and the body line, so a later warning can say
+"in gate 'zz_check' (line 18), called at line 25".
+
+**A tiny worked example.**
+
+```qasm
+syn[0] = measure a[0];          // rec[0]
+for int r in [1:2] {
+    syn[0] = measure a[0];      // r=1: rec[1]   r=2: rec[2]
+    #pragma detector syn[0]@r syn[0]@r-1
+}
+```
+
+lowers to
+
+```
+measure 3 -> rec[0] (syn[0])
+measure 3 -> rec[1] (syn[0])
+detector rec[1] rec[0]
+measure 3 -> rec[2] (syn[0])
+detector rec[2] rec[1]
+```
+
+Each detector compares one round's syndrome with the round before it. If the two
+differ, an error happened in between.
