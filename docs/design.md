@@ -58,9 +58,13 @@ Pauli-frame update rather than a physical gate.
 Operations are grouped into layers, in IR order, and layers are separated by
 `TICK`. The rule:
 
-1. An operation joins the current layer, unless it touches a qubit already used in
-   that layer, **or** it is feedback that depends on a measurement made in that
-   layer. In either case, the layer ends with a `TICK` first.
+1. An operation joins the current layer unless one of these holds, in which case
+   the layer ends with a `TICK` first:
+   - it touches a qubit already used in that layer;
+   - it is feedback that depends on a measurement made in that layer;
+   - it is a different kind of operation from the layer's. Gates (including
+     feedback) form one kind, and measurements and resets the other, so the two
+     never share a layer.
 2. A barrier ends the current layer.
 3. A `TICK` is never emitted for an empty layer. A barrier at the start of the
    circuit, or right after another barrier, adds nothing. This matters for idle
@@ -68,13 +72,19 @@ Operations are grouped into layers, in IR order, and layers are separated by
    qubit.
 4. Detectors and observables touch no qubits and do not affect layers.
 
-The second half of rule 1 is ours: feedback cannot use a result in the same time
-step that produces it.
+The plan specified only the first bullet of rule 1.
+- **The feedback bullet** is ours: feedback cannot use a result in the same time
+  step that produces it.
+- **The kind bullet** was approved by the owner in Phase 5. On superconducting
+  hardware, and in SI1000, measurement and reset take about ten times longer than a
+  gate. Without the rule, `rep_code_d3.qasm`'s first ancilla measurement would share
+  a time step with the last CNOT, and the two ancilla measurements would land in
+  different time steps. Under SI1000, that means two slow measurement steps per
+  round, with extra `ResonatorIdle` noise. With the rule, each round's measurements
+  form one time step.
 
 **Limitation.** The rule is greedy and follows source order. It does not reorder
-operations to pack layers tighter. For example, in `rep_code_d3.qasm` the
-measurement of `a[0]` shares a layer with the last CNOT onto `a[1]`, so the two
-ancilla measurements land in different layers.
+operations to pack layers tighter.
 
 ## Noise models (`noise.py`)
 
@@ -114,14 +124,18 @@ arXiv:2108.10457.
 | `Idle(p/10)` | a qubit not used in a time step gets 1-qubit depolarizing of strength p/10 | `DEPOLARIZE1(p/10)` at the end of the layer |
 | `ResonatorIdle(2p)` | a qubit not measured or reset, in a time step where others are, gets 1-qubit depolarizing of strength 2p | `DEPOLARIZE1(2p)` at the end of the layer |
 
-- **Time steps** are the layers above.
+- **Native gates.** SI1000's only two-qubit gate is CZ. Under `si1000` (and only
+  there), CX(c, t) is emitted as `H t`, `CZ c t`, `H t`. SWAP(a, b) is emitted as
+  CX(a, b) CX(b, a) CX(a, b), each decomposed the same way. Each H gets
+  `AnyClifford1(p/10)` and each CZ gets `CZ(p)`. A test checks that each
+  decomposition has the same tableau as the original gate. This was the owner's
+  choice in Phase 5 over two alternatives: giving CX CZ's noise without
+  decomposing, or rejecting CX.
+- **Time steps** are the layers above, so the H and CZ gates of a decomposed CX take
+  three time steps, and other qubits get idle noise in each.
 - **Stacking:** an unused qubit in a layer with a measurement gets both `Idle` and
   `ResonatorIdle`, following Table 1's rule.
 - **Limit:** `p` must be at most 0.2, so that `MZ(5p)` is a valid probability.
-
-**Open question for the owner.** SI1000's only two-qubit gate is CZ. Until it is
-decided how to apply the model to CX and SWAP, they are reported as errors under
-`si1000`.
 
 ## OpenQASM 3 back end (`backends/qasm3_backend.py`)
 

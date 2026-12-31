@@ -14,9 +14,13 @@ that keeps fault tolerance.
 
 ## Status
 
-Phases 0–4 are complete: parsing, checking (`ftqasm check`) and lowering to IR.
-Phase 5 (Stim and OpenQASM 3 back ends, noise models) is in progress; see
-[IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md).
+The minimum viable product (Phases 0–5) is complete:
+- parsing and checking (`ftqasm check`);
+- lowering to IR;
+- Stim output with `none`, `depolarizing` and `si1000` noise;
+- flat OpenQASM 3 output for hardware.
+
+See [IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md) for progress.
 
 ## How to run
 
