@@ -39,8 +39,9 @@ def test_noiseless_examples_are_deterministic(to_ir: ToIR, path: Path) -> None:
 
 # --- hand-written expected output ------------------------------------------------
 
-# Written by applying the layering rule in docs/design.md to the IR by hand: a new
-# layer (TICK) starts when an operation touches a qubit already used in the layer.
+# Written by applying the layering rules in docs/design.md to the IR by hand. A new
+# layer (TICK) starts when an operation touches a qubit already used in the layer,
+# or when it switches between gates and measurements/resets.
 REP_CODE_D3 = """
 R 3
 R 4
@@ -52,14 +53,15 @@ TICK
 CX 1 4
 TICK
 CX 2 4
-M 3
 TICK
+M 3
 M 4
 DETECTOR rec[-2]
 DETECTOR rec[-1]
-R 3
 TICK
+R 3
 R 4
+TICK
 CX 0 3
 TICK
 CX 1 3
@@ -67,14 +69,15 @@ TICK
 CX 1 4
 TICK
 CX 2 4
-M 3
 TICK
+M 3
 M 4
 DETECTOR rec[-2] rec[-4]
 DETECTOR rec[-1] rec[-3]
-R 3
 TICK
+R 3
 R 4
+TICK
 CX 0 3
 TICK
 CX 1 3
@@ -82,8 +85,8 @@ TICK
 CX 1 4
 TICK
 CX 2 4
-M 3
 TICK
+M 3
 M 4
 DETECTOR rec[-2] rec[-4]
 DETECTOR rec[-1] rec[-3]
@@ -306,9 +309,75 @@ def test_barriers_never_make_empty_layers(to_ir: ToIR) -> None:
     assert stim_of(to_ir, src) == stim.Circuit("H 0\nTICK\nH 0")
 
 
+def test_measurements_and_gates_never_share_a_layer(to_ir: ToIR) -> None:
+    src = "qubit[3] q; bit[1] c;\nh q[0]; c[0] = measure q[1]; reset q[2]; x q[2];"
+    assert stim_of(to_ir, src) == stim.Circuit("H 0\nTICK\nM 1\nR 2\nTICK\nX 2")
+
+
 def test_detectors_do_not_affect_layers(to_ir: ToIR) -> None:
     src = (
         "qubit[2] q; bit[2] c;\nc[0] = measure q[0];\n"
         "#pragma detector c[0]\nc[1] = measure q[1];"
     )
     assert stim_of(to_ir, src) == stim.Circuit("M 0\nDETECTOR rec[-1]\nM 1")
+
+
+# --- si1000 ----------------------------------------------------------------------
+
+
+def test_si1000_hand_written(to_ir: ToIR) -> None:
+    # CX becomes H CZ H on the target, and every time step gets idle noise.
+    src = "qubit[3] q; bit[1] c;\nreset q[2];\ncx q[0], q[2];\nc[0] = measure q[2];\n"
+    src += "#pragma detector c[0]"
+    assert stim_of(to_ir, src, "si1000:0.001") == stim.Circuit(
+        """
+        R 2
+        X_ERROR(0.002) 2
+        DEPOLARIZE1(0.0001) 0 1
+        DEPOLARIZE1(0.002) 0 1
+        TICK
+        H 2
+        DEPOLARIZE1(0.0001) 2
+        DEPOLARIZE1(0.0001) 0 1
+        TICK
+        CZ 0 2
+        DEPOLARIZE2(0.001) 0 2
+        DEPOLARIZE1(0.0001) 1
+        TICK
+        H 2
+        DEPOLARIZE1(0.0001) 2
+        DEPOLARIZE1(0.0001) 0 1
+        TICK
+        X_ERROR(0.005) 2
+        M 2
+        DETECTOR rec[-1]
+        DEPOLARIZE1(0.0001) 0 1
+        DEPOLARIZE1(0.002) 0 1
+        """
+    )
+
+
+@pytest.mark.parametrize(
+    "gate", ["cx q[0], q[1];", "swap q[0], q[1];", "cz q[0], q[1];"]
+)
+def test_si1000_decompositions_are_the_same_gate(to_ir: ToIR, gate: str) -> None:
+    src = f"qubit[2] q;\n{gate}"
+    plain = stim_of(to_ir, src)
+    native = stim_of(to_ir, src, "si1000:0")
+    assert {i.name for i in native if i.name not in ("TICK",)} <= {
+        "H",
+        "CZ",
+        "DEPOLARIZE1",
+        "DEPOLARIZE2",
+    }
+    assert native.without_noise().to_tableau() == plain.to_tableau()
+
+
+@pytest.mark.parametrize("path", sorted(EXAMPLES.glob("*.qasm")), ids=lambda p: p.name)
+def test_si1000_examples(to_ir: ToIR, path: Path) -> None:
+    circuit = to_ir(path.read_text())
+    noiseless = to_stim(circuit, parse_noise("si1000:0"))
+    detectors = noiseless.compile_detector_sampler().sample(500)
+    assert not detectors.any()
+    noisy = to_stim(circuit, parse_noise("si1000:0.001"))
+    assert noisy.detector_error_model(decompose_errors=True).num_errors > 0

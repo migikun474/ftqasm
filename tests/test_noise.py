@@ -6,7 +6,6 @@ from ftqasm.noise import (
     Layer,
     NoiseModel,
     NoiseSpecError,
-    UnsupportedByNoiseModel,
     parse_noise,
 )
 
@@ -95,6 +94,28 @@ def test_si1000_resonator_idle_stacks_with_idle() -> None:
     ]
 
 
-def test_si1000_rejects_two_qubit_gates_other_than_cz() -> None:
-    with pytest.raises(UnsupportedByNoiseModel, match="only for CZ, not CX"):
-        SI1000(0.001).after_gate("CX", (0, 1))
+def test_si1000_native_gates() -> None:
+    model = SI1000(0.001)
+    assert model.native_gates("CX", (0, 1)) == [
+        ("H", (1,)),
+        ("CZ", (0, 1)),
+        ("H", (1,)),
+    ]
+    assert model.native_gates("SWAP", (0, 1)) == [
+        ("H", (1,)),
+        ("CZ", (0, 1)),
+        ("H", (1,)),
+        ("H", (0,)),
+        ("CZ", (1, 0)),
+        ("H", (0,)),
+        ("H", (1,)),
+        ("CZ", (0, 1)),
+        ("H", (1,)),
+    ]
+    assert model.native_gates("CZ", (0, 1)) == [("CZ", (0, 1))]
+    assert model.native_gates("S", (0,)) == [("S", (0,))]
+
+
+def test_other_models_keep_gates() -> None:
+    assert NoiseModel().native_gates("CX", (0, 1)) == [("CX", (0, 1))]
+    assert Depolarizing(0.1).native_gates("SWAP", (0, 1)) == [("SWAP", (0, 1))]
