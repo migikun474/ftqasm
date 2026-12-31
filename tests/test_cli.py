@@ -1,6 +1,10 @@
+from pathlib import Path
+
 import pytest
 
-from ftqasm.cli import NOT_IMPLEMENTED_EXIT_CODE, SUBCOMMANDS, main
+from ftqasm.cli import ERROR_EXIT_CODE, NOT_IMPLEMENTED_EXIT_CODE, main
+
+EXAMPLES = Path(__file__).parent.parent / "examples"
 
 
 def test_help_lists_all_subcommands(capsys: pytest.CaptureFixture[str]) -> None:
@@ -12,9 +16,49 @@ def test_help_lists_all_subcommands(capsys: pytest.CaptureFixture[str]) -> None:
         assert name in out
 
 
-@pytest.mark.parametrize("command", sorted(SUBCOMMANDS))
+@pytest.mark.parametrize("command", ["check", "compile", "test"])
 def test_subcommands_not_implemented(
     command: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main([command, "examples/"]) == NOT_IMPLEMENTED_EXIT_CODE
     assert "not implemented yet" in capsys.readouterr().err
+
+
+def test_parse_prints_ast(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["parse", str(EXAMPLES / "bell.qasm")]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Program @2:1  version='3.0'\n")
+    assert "    Detector @13:1  bits=(c[0], c[1])" in out
+
+
+def test_parse_reports_errors_with_location(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.qasm"
+    bad.write_text("qubit[2] q;\nh q[0]\nx q[1];\n")
+    assert main(["parse", str(bad)]) == ERROR_EXIT_CODE
+    assert capsys.readouterr().err == f"{bad}:3:1: error: unexpected identifier 'x'\n"
+
+
+def test_parse_reports_lex_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.qasm"
+    bad.write_text("h $q;")
+    assert main(["parse", str(bad)]) == ERROR_EXIT_CODE
+    assert capsys.readouterr().err == f"{bad}:1:3: error: illegal character '$'\n"
+
+
+def test_parse_prints_warnings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "warn.qasm"
+    src.write_text("#pragma frobnicate 3\n")
+    assert main(["parse", str(src)]) == 0
+    err = capsys.readouterr().err
+    assert err == f"{src}:1:9: warning: unknown pragma 'frobnicate' ignored\n"
+
+
+def test_parse_missing_file(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["parse", "no/such/file.qasm"]) == ERROR_EXIT_CODE
+    assert "cannot read file" in capsys.readouterr().err

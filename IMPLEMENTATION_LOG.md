@@ -4,7 +4,7 @@
 |---|---|
 | 0. Scaffold | Complete |
 | 1. Lexer | Complete |
-| 2. Parser and AST | Not started |
+| 2. Parser and AST | Complete |
 | 3. Semantic analysis | Not started |
 | 4. Lowering to IR | Not started |
 | 5. Back ends and noise models | Not started |
@@ -69,3 +69,61 @@ raises `LexError(line, col, char)`. Added the first two examples, `bell.qasm` an
 **Verified:** `ruff check .`, `ruff format --check .`, `pytest` (28 tests) pass.
 Tests cover a token stream for each example, line and column after a multi-line
 comment, illegal characters, unterminated comments, `1.5e-3`, and `pi`.
+
+## Phase 2: Parser and AST — 2026-12-31
+
+**Built:**
+- `src/ftqasm/ast.py`: frozen dataclasses for every construct. Each node has `line`
+  and `col` as keyword-only fields from the `Node` base class.
+- `source()` renders expressions and references back to text. `format_ast()` is the
+  pretty-printer used by `ftqasm parse`.
+- `src/ftqasm/parser.py`: the PLY yacc grammar, with precedence `+ -` < `* /` <
+  unary `-`, and a hand-written parser for `#pragma` text (`detector`, `observable`,
+  and all six `expect` forms, with `@r` / `@r-k` bit references).
+- `parse(source) -> ParseResult(program, warnings)`. Unknown pragmas are warnings.
+  The first syntax error raises `ParseError(line, col, message)`, and the message
+  names the unexpected token.
+- `ftqasm parse file.qasm` prints the AST, and prints errors and warnings as
+  `file:line:col: error|warning: message`.
+- `docs/language.md`: the grammar in EBNF, the pragma syntax and the loop-reference
+  rule, with four open questions.
+
+**Files:** `src/ftqasm/ast.py`, `src/ftqasm/parser.py`, `src/ftqasm/cli.py`,
+`tests/test_parser.py`, `tests/test_cli.py`, `docs/language.md`.
+
+**Decisions:**
+- The `OPENQASM` header is optional. The version is kept as written (`"3.0"`).
+- Indices are expressions (`q[r]`), because loop variables must be usable as indices.
+  Phase 3 checks that they are integers. Pragma bit indices are integers only.
+- The grammar accepts any statement or a `{}` block as an `if` body, so Phase 3 can
+  report "not a single gate call" with a clear message. `== n` with `n != 1` is
+  rejected at parse time.
+- A gate body holds only gate calls.
+- `For` bounds may be negative integers.
+- Pragma words are split at spaces and commas.
+- Malformed `detector`, `observable` and `expect` pragmas, and unknown `expect`
+  kinds, are errors. Unknown pragma names are warnings.
+- Error messages do not list "expected" tokens. PLY's LALR tables merge contexts, so
+  those lists were often wrong (e.g. they offered `)` after `h q[0]`).
+- The parser is built once (`functools.cache`) with `write_tables=False`, so no
+  `parsetab.py` is written. PLY's warning about the unused `AT` token is silenced; a
+  test builds the grammar with a real logger and asserts there are no conflicts.
+- Per-parse warnings are collected on the lexer object, because PLY passes it to
+  every grammar action.
+
+**Verified:** `ruff check .`, `ruff format --check .`, `pytest` (117 tests) pass,
+locally on Python 3.14 and in CI on Python 3.11 and 3.12.
+
+**Bug found by CI:** `p_error` was annotated with `yacc.LexToken`, which does not
+exist (it is `ply.lex.LexToken`). Python 3.14 evaluates annotations lazily, so this
+only failed on 3.11. `tests/test_annotations.py` now resolves every type hint in the
+package, which fails on any Python version. The test was checked to fail before the fix.
+
+**Review:** the owner approved `docs/language.md` on 2026-12-31 with these decisions:
+- `@r-1` in a loop's first iteration means the last measurement before the loop
+  (the code before the loop counts as iteration `start - 1`). The plan's Overview was
+  updated to match. `rep_code_d3.qasm` is valid under this rule. Phase 3 implements
+  the check.
+- Pragma separators: spaces or commas.
+- An unknown `expect` assertion is an error.
+- `if` accepts only `== 1`.
