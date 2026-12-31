@@ -1,0 +1,143 @@
+# ftqasm design notes
+
+How the compiler works after the front end (lexer, parser, checker; see
+`language.md`), and the choices behind it.
+
+## Pipeline
+
+```
+source → lexer → parser → AST → semantic check → lowering → IR → back end
+                                                               ├─ stim   (+ noise)
+                                                               ├─ qasm3
+                                                               └─ ir     (text listing)
+```
+
+The IR (`ir.py`) is a flat list of operations on numbered qubits. Every
+measurement has an absolute index in the measurement record. Every operation keeps
+its source position, plus the gate-body lines it was inlined through.
+
+## Stim back end (`backends/stim_backend.py`)
+
+### Gates
+
+| ftqasm | Stim |
+|---|---|
+| `id x y z h s sdg` | `I X Y Z H S S_DAG` |
+| `cx cz swap` | `CX CZ SWAP` |
+| `measure` / `reset` | `M` / `R` |
+| detector / observable k | `DETECTOR rec[-k] ...` / `OBSERVABLE_INCLUDE(k) rec[-k] ...` |
+
+**Rotations.** `rx(θ)`, `ry(θ)` and `rz(θ)` are accepted only when θ is a multiple of
+π/2, within an absolute tolerance of 1e-9. They become Clifford gates, ignoring
+global phase:
+
+| quarter turns (θ / (π/2), mod 4) | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| `rx` | `I` | `SQRT_X` | `X` | `SQRT_X_DAG` |
+| `ry` | `I` | `SQRT_Y` | `Y` | `SQRT_Y_DAG` |
+| `rz` | `I` | `S` | `Z` | `S_DAG` |
+
+A test checks each entry against the rotation's unitary, using
+`stim.Tableau.from_unitary_matrix`. `t`, `tdg` and any other angle give
+"non-Clifford gate ... not supported by the stim target" at the source line. Every
+such error in the file is reported together.
+
+**Record indices.** Stim refers to measurements relative to the latest one
+(`rec[-1]` is the most recent). An absolute record index `r` is emitted as
+`rec[r - m]`, where `m` is the number of measurements emitted so far.
+
+**Feedback.** A gate conditioned on a measurement must become X, Y or Z after the
+rotation mapping, and is emitted as `CX rec[-k] q`, `CY rec[-k] q` or
+`CZ rec[-k] q`. Any other conditional gate is an error. So `if (c[0]) rz(pi) q;` is
+accepted, because `rz(π)` is Z up to a global phase. A global phase controlled by a
+classical bit is unobservable. Feedback gets no noise: it is treated as a classical
+Pauli-frame update rather than a physical gate.
+
+### Time steps (layers) and TICK
+
+Operations are grouped into layers, in IR order, and layers are separated by
+`TICK`. The rule:
+
+1. An operation joins the current layer, unless it touches a qubit already used in
+   that layer, **or** it is feedback that depends on a measurement made in that
+   layer. In either case, the layer ends with a `TICK` first.
+2. A barrier ends the current layer.
+3. A `TICK` is never emitted for an empty layer. A barrier at the start of the
+   circuit, or right after another barrier, adds nothing. This matters for idle
+   noise: an empty layer would otherwise add a time step of idle noise to every
+   qubit.
+4. Detectors and observables touch no qubits and do not affect layers.
+
+The second half of rule 1 is ours: feedback cannot use a result in the same time
+step that produces it.
+
+**Limitation.** The rule is greedy and follows source order. It does not reorder
+operations to pack layers tighter. For example, in `rep_code_d3.qasm` the
+measurement of `a[0]` shares a layer with the last CNOT onto `a[1]`, so the two
+ancilla measurements land in different layers.
+
+## Noise models (`noise.py`)
+
+The model is chosen with `--noise none|depolarizing:p|si1000:p` and inserted while
+Stim is emitted. A model adds instructions after a gate, before a measurement, after
+a reset, and at the end of each layer (idle noise).
+
+### `depolarizing:p`
+
+| Event | Noise |
+|---|---|
+| after a 1-qubit gate | `DEPOLARIZE1(p)` |
+| after a 2-qubit gate | `DEPOLARIZE2(p)` |
+| before a measurement | `X_ERROR(p)` |
+| after a reset | `X_ERROR(p)` |
+| idle qubits | none |
+
+`p` must be between 0 and 0.75, the largest strength Stim allows for `DEPOLARIZE1`.
+
+### `si1000:p`
+
+**Source:** C. Gidney, M. Newman, A. Fowler and M. Broughton, "A Fault-Tolerant
+Honeycomb Memory", *Quantum* 5, 605 (2021), doi:10.22331/q-2021-12-20-605,
+arXiv:2108.10457.
+- The rates are the SI1000 ("superconducting inspired") column of **Table 2**
+  ("The three noisy gate sets investigated in this paper", page 4).
+- The channels are defined in **Table 1**, which also says that "noisy rules stack
+  with each other".
+- They were read from the arXiv PDF.
+
+| Paper's name | Meaning (Table 1) | Stim |
+|---|---|---|
+| `CZ(p)` | CZ followed by a 2-qubit depolarizing channel of strength p | `CZ`, then `DEPOLARIZE2(p)` |
+| `AnyClifford1(p/10)` | any 1-qubit Clifford, followed by 1-qubit depolarizing of strength p/10 | gate, then `DEPOLARIZE1(p/10)` |
+| `InitZ(2p)` | initialise to \|0⟩, then a bit flip of strength 2p | `R`, then `X_ERROR(2p)` |
+| `MZ(5p)` | a bit flip of strength 5p, then a Z-basis measurement | `X_ERROR(5p)`, then `M` |
+| `Idle(p/10)` | a qubit not used in a time step gets 1-qubit depolarizing of strength p/10 | `DEPOLARIZE1(p/10)` at the end of the layer |
+| `ResonatorIdle(2p)` | a qubit not measured or reset, in a time step where others are, gets 1-qubit depolarizing of strength 2p | `DEPOLARIZE1(2p)` at the end of the layer |
+
+- **Time steps** are the layers above.
+- **Stacking:** an unused qubit in a layer with a measurement gets both `Idle` and
+  `ResonatorIdle`, following Table 1's rule.
+- **Limit:** `p` must be at most 0.2, so that `MZ(5p)` is a valid probability.
+
+**Open question for the owner.** SI1000's only two-qubit gate is CZ. Until it is
+decided how to apply the model to CX and SWAP, they are reported as errors under
+`si1000`.
+
+## OpenQASM 3 back end (`backends/qasm3_backend.py`)
+
+The output is a flat program for hardware:
+- `OPENQASM 3.0;`, `include "stdgates.inc";`, and a comment mapping each flat qubit
+  to its source name.
+- One `qubit[N] q;`. The name becomes `q_` if a bit register is already called `q`.
+- The original bit registers, unchanged.
+- Gates, measurements, resets and barriers in IR order, with loops unrolled and
+  custom gates inlined. Every gate is from `stdgates.inc`. Angles are written with
+  full `repr` precision. Non-Clifford gates such as `t` are kept, because hardware
+  can run them.
+- `if (c[i]) gate ...;` for conditional gates, naming the bit that holds the record
+  entry the gate depends on.
+- Detectors and observables as comments, e.g.
+  `// detector: syn[0] (rec 2), syn[0] (rec 0)`.
+
+Tests load the output with `qiskit.qasm3.loads` and check the numbers of qubits,
+clbits and operations. Qiskit and `qiskit-qasm3-import` are test-only dependencies.

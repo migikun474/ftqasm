@@ -184,3 +184,43 @@ detector rec[2] rec[1]
 
 Each detector compares one round's syndrome with the round before it. If the two
 differ, an error happened in between.
+
+## Phase 5: Back ends and noise models
+
+**What this phase does.** It turns the IR into two real outputs. **Stim** is a fast
+simulator of stabilizer circuits; with noise added, it is how we will test error
+correction. **OpenQASM 3** is a flat program that IBM hardware can run through Qiskit.
+The noise models decide where errors are added to the Stim circuit, and how likely
+each one is.
+
+**The one idea to explain in an interview: why Stim only takes Clifford gates, and
+why that is enough for QEC.** Clifford gates (H, S, CNOT and their products) map Pauli
+errors to Pauli errors. An X error before a CNOT's control becomes X on both qubits
+after it. So a simulator can track a circuit with n qubits as a small table (a
+*stabilizer tableau*) instead of a vector of 2ⁿ amplitudes. That is the
+Gottesman–Knill theorem, and it is why Stim can simulate thousands of qubits.
+Syndrome-extraction circuits are entirely Clifford, so nothing is lost. A `t` gate is
+not Clifford, so the Stim target rejects it. `rz(pi/2)` is Clifford (it is `S` up to
+a global phase), so it is accepted.
+
+**A tiny worked example: what noise looks like.** With `--noise depolarizing:0.001`,
+the Bell circuit becomes
+
+```
+H 0
+DEPOLARIZE1(0.001) 0      after a 1-qubit gate: a random X, Y or Z, total prob. 0.001
+TICK                      end of time step
+CX 0 1
+DEPOLARIZE2(0.001) 0 1    after a 2-qubit gate: one of the 15 non-identity 2-qubit Paulis
+TICK
+X_ERROR(0.001) 0          before a measurement: the result is flipped with prob. 0.001
+M 0
+X_ERROR(0.001) 1
+M 1
+DETECTOR rec[-2] rec[-1]  the two results should agree
+```
+
+The SI1000 model is "superconducting inspired": measurement is the noisiest
+operation (5p) and single-qubit gates are the cleanest (p/10). Qubits also pick up
+noise while they wait during a measurement (2p), because measurement is slow on that
+hardware.

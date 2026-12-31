@@ -14,15 +14,32 @@ that keeps fault tolerance.
 
 ## Status
 
-Phase 0 (scaffold). Nothing is implemented yet; see
-[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) and
+Phases 0–4 are complete: parsing, checking (`ftqasm check`) and lowering to IR.
+Phase 5 (Stim and OpenQASM 3 back ends, noise models) is in progress; see
 [IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md).
 
 ## How to run
 
 ```bash
 pip install -e ".[dev]"
-ftqasm --help
+ftqasm check examples/rep_code_d3.qasm
+ftqasm compile examples/rep_code_d3.qasm --target stim --noise depolarizing:0.001
 ```
 
-A working compile example will be added in Phase 5.
+The `compile` command prints a Stim circuit. Its first lines:
+
+```
+R 3
+X_ERROR(0.001) 3
+R 4
+X_ERROR(0.001) 4
+TICK
+CX 0 3
+DEPOLARIZE2(0.001) 0 3
+...
+```
+
+Other targets: `--target qasm3`, a flat OpenQASM 3 program that Qiskit can load,
+and `--target ir`, the intermediate representation. The language is described in
+[docs/language.md](docs/language.md) and the compiler in
+[docs/design.md](docs/design.md).

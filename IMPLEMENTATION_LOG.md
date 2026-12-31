@@ -7,7 +7,7 @@
 | 2. Parser and AST | Complete |
 | 3. Semantic analysis | Complete |
 | 4. Lowering to IR | Complete |
-| 5. Back ends and noise models | Not started |
+| 5. Back ends and noise models | In progress: waiting for the owner on two si1000 questions |
 | 6. Circuit test runner | Not started |
 | 7. Detector inference | Not started |
 | 8. Fault-tolerance check pass | Not started |
@@ -236,3 +236,65 @@ Every detector is a parity that is 0 without noise. Phase 5's noiseless Stim run
 will check this by simulation.
 
 **Verified:** `ruff check .`, `ruff format --check .`, `pytest` (227 tests) pass.
+
+## Phase 5: Back ends and noise models — 2026-12-31 (in progress)
+
+**Built:**
+- `src/ftqasm/backends/stim_backend.py`: `to_stim(circuit, noise) -> stim.Circuit`.
+  - It maps gates, rotations at multiples of π/2 and Pauli feedback, converts
+    absolute records to `rec[-k]`, and groups operations into TICK-separated layers.
+  - Unsupported operations (`t`, `tdg`, other angles, non-Pauli conditional gates)
+    are collected and raised together, each with its source position. An inlined
+    gate's error also names the gate and its body line.
+- `src/ftqasm/noise.py`: `parse_noise` and the models `none`, `depolarizing:p` and
+  `si1000:p`, called through four hooks: after a gate, before a measurement, after a
+  reset, and at the end of a layer.
+- `src/ftqasm/backends/qasm3_backend.py`: `to_qasm3(circuit)`, a flat OpenQASM 3
+  program with a single qubit register.
+- `ftqasm compile --target ir|stim|qasm3 [--noise MODEL]`. `--noise` other than
+  `none` is only allowed with `--target stim`.
+- `docs/design.md`: the gate and rotation maps, the TICK layering rule, the noise
+  models with the SI1000 citation, and the OpenQASM 3 output format.
+- README: a working `compile` example.
+
+**SI1000 source.** The rates were read from Gidney, Newman, Fowler and Broughton,
+"A Fault-Tolerant Honeycomb Memory", Quantum 5, 605 (2021), arXiv:2108.10457:
+Table 2 (SI1000 column, page 4) and Table 1 (definitions). They were extracted from
+the arXiv PDF with `pdftotext`, not filled in from memory. They are: CZ(p),
+AnyClifford1(p/10), InitZ(2p), MZ(5p), Idle(p/10), ResonatorIdle(2p), with the rules
+stacking. `docs/design.md` has the table.
+
+**Files:** `src/ftqasm/backends/stim_backend.py`, `src/ftqasm/backends/qasm3_backend.py`,
+`src/ftqasm/noise.py`, `src/ftqasm/cli.py`, `pyproject.toml`, `README.md`,
+`docs/design.md`, `tests/conftest.py`, `tests/test_stim_backend.py`,
+`tests/test_noise.py`, `tests/test_qasm3_backend.py`, `tests/test_cli.py`.
+
+**Dependencies:** `qiskit` and `qiskit-qasm3-import` were added to the `dev` extra
+only. The plan requires a test that the OpenQASM 3 output loads with
+`qiskit.qasm3.loads`, and that loader needs `qiskit-qasm3-import`. Neither is needed
+to run ftqasm. Tested with stim 1.16.0, qiskit 2.6.3 and qiskit-qasm3-import 0.6.0.
+
+**Decisions:**
+- Empty layers never get a `TICK`, so a barrier only ends a non-empty layer. This
+  keeps idle noise from being added for time steps that do nothing.
+- Feedback that depends on a measurement in the current layer starts a new layer.
+- A conditional gate is accepted when its Stim form is X, Y or Z, so
+  `if (c) rz(pi) q;` becomes `CZ rec[-k] q`. A global phase controlled by a classical
+  bit is unobservable.
+- Feedback gets no noise; it is treated as a Pauli-frame update.
+- The OpenQASM 3 output keeps non-Clifford gates, because hardware can run them.
+- Noise strengths are bounded so that every Stim channel is valid: p ≤ 0.75 for
+  depolarizing, and p ≤ 0.2 for si1000 (because of MZ(5p)).
+
+**Open (waiting for the owner):**
+1. How si1000 should treat CX and SWAP, since its only two-qubit gate is CZ. Until
+   this is decided, they are reported as errors under si1000.
+2. Whether to keep the plan's greedy layering rule unchanged for si1000 timing.
+
+**Verified so far:** `ruff check .`, `ruff format --check .`, `pytest` (296 tests).
+- Every example runs noiselessly in Stim with all-zero detectors and observables
+  over 1000 shots.
+- `rep_code_d3.qasm` matches a hand-written Stim circuit.
+- The OpenQASM 3 output loads in Qiskit with the right numbers of qubits, clbits and
+  operations.
+- `t` and non-Pauli conditional gates give errors at their source lines.
