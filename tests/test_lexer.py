@@ -34,11 +34,11 @@ def test_bell_token_stream() -> None:
         *gates,
         *measure,
         *measure,
-        "PRAGMA",
+        *["PRAGMA"] * 4,  # the detector, then three expect pragmas
     ]
     assert toks[0] == Token("OPENQASM", "OPENQASM", 2, 1)
     assert toks[4] == Token("STRING", "stdgates.inc", 3, 9)
-    assert toks[-1] == Token("PRAGMA", "detector c[0] c[1]", 13, 1)
+    assert toks[-4] == Token("PRAGMA", "detector c[0] c[1]", 13, 1)
 
 
 def test_rep_code_d3_token_stream() -> None:
@@ -60,6 +60,12 @@ def test_rep_code_d3_token_stream() -> None:
         "detector m[0] m[1] syn[0]",
         "detector m[1] m[2] syn[1]",
         "observable 0 m[0]",
+        "expect deterministic",
+        "expect qubits 5",
+        "expect gateset cx",
+        "expect equivalent rep_code_d3_unrolled.qasm",
+        "expect distance 3",
+        "expect ft",
     ]
     loop = [t for t in toks if t.type == "FOR"][0]
     assert (loop.line, loop.col) == (33, 1)

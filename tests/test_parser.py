@@ -92,7 +92,7 @@ def test_bell_ast() -> None:
     assert program.statements[0] == Include("stdgates.inc", line=3, col=1)
     assert program.statements[1] == QubitDecl("q", 2, line=5, col=1)
     assert program.statements[3] == GateCall("h", (), (q0,), line=8, col=1)
-    assert program.statements[-1] == Detector(
+    assert program.statements[-4] == Detector(
         (BitRef("c", 0, line=13, col=18), BitRef("c", 1, line=13, col=23)),
         line=13,
         col=1,
