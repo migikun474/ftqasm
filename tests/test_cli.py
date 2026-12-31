@@ -16,11 +16,8 @@ def test_help_lists_all_subcommands(capsys: pytest.CaptureFixture[str]) -> None:
         assert name in out
 
 
-@pytest.mark.parametrize("command", ["compile", "test"])
-def test_subcommands_not_implemented(
-    command: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert main([command, "examples/"]) == NOT_IMPLEMENTED_EXIT_CODE
+def test_test_subcommand_not_implemented(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["test", "examples/"]) == NOT_IMPLEMENTED_EXIT_CODE
     assert "not implemented yet" in capsys.readouterr().err
 
 
@@ -89,3 +86,32 @@ def test_check_reports_parse_errors(
     bad.write_text("qubit q\n")
     assert main(["check", str(bad)]) == ERROR_EXIT_CODE
     assert capsys.readouterr().err == f"{bad}:2:1: error: unexpected end of file\n"
+
+
+def test_compile_ir(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["compile", str(EXAMPLES / "bell.qasm"), "--target", "ir"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "# qubits: 0=q[0] 1=q[1]",
+        "# measurements: 2",
+        "h 0                                  @8:1",
+        "cx 0, 1                              @9:1",
+        "measure 0 -> rec[0] (c[0])           @10:1",
+        "measure 1 -> rec[1] (c[1])           @11:1",
+        "detector rec[0] rec[1]               @13:1",
+    ]
+
+
+def test_compile_needs_a_target(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["compile", str(EXAMPLES / "bell.qasm")])
+    assert exc.value.code == 2
+    assert "--target" in capsys.readouterr().err
+
+
+def test_compile_reports_semantic_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.qasm"
+    bad.write_text("qubit q;\nfoo q;\n")
+    assert main(["compile", str(bad), "--target", "ir"]) == ERROR_EXIT_CODE
+    assert capsys.readouterr().err == f"{bad}:2:1: error: unknown gate 'foo'\n"
