@@ -10,6 +10,7 @@ import sys
 from dataclasses import dataclass
 from functools import cache
 
+import ply.lex as lex
 import ply.yacc as yacc
 
 from ftqasm import ast
@@ -331,7 +332,7 @@ _TOKEN_NAMES = {
 }
 
 
-def p_error(tok: yacc.LexToken | None) -> None:
+def p_error(tok: lex.LexToken | None) -> None:
     # PLY's LALR tables merge contexts, so the set of tokens it would have accepted
     # here is often wider than what is really valid. The message names only what was
     # found, rather than a misleading "expected" list.
