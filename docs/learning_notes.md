@@ -57,3 +57,42 @@ INT 0 (1:18)   RBRACKET (1:19) SEMI (1:20)
 
 The lexer does not know that this is a measurement. It only knows the pieces; putting
 them together into "measure qubit q[0] into bit c[0]" is the parser's job (Phase 2).
+
+## Phase 2: Parser and AST
+
+**What this phase does.** The parser takes the lexer's flat stream of tokens and finds
+the structure in it: "this is a gate call to `cx` on `q[0]` and `q[1]`", "these four
+statements are the body of a loop". The result is an *abstract syntax tree* (AST): a
+tree of small Python objects, one per construct, each remembering its line and column.
+
+**The one idea to explain in an interview: precedence and associativity decide the
+shape of the tree, not the order of the text.** `-pi/2*3` could be grouped many ways.
+The grammar's precedence table says unary minus binds tightest, then `*` and `/`, then
+`+` and `-`, and that `*` and `/` group left to right. So the tree is
+`((-pi) / 2) * 3`. In PLY this is the `precedence` tuple: when the parser has read
+`-pi / 2` and sees `*`, it must choose to "reduce" (finish `(-pi)/2` first) or
+"shift" (read `2 * 3` first). The table settles the choice. A test checks that the
+grammar has no unresolved shift/reduce conflicts.
+
+**A tiny worked example.**
+
+```
+rz(-pi/2*3) q;
+```
+
+parses to
+
+```
+GateCall name='rz' qubits=(q)
+  params: BinOp '*'
+            left:  BinOp '/'
+                     left:  UnaryOp '-' (Pi)
+                     right: Number 2
+            right: Number 3
+```
+
+Pragmas are handled differently. The lexer keeps `#pragma detector s[0]@r s[0]@r-1`
+as one token. A small hand-written parser then splits it into words and turns each
+word into a `BitRef(name, index, iteration, offset)`. Keeping pragmas out of the main
+grammar means the OpenQASM grammar stays standard, and the pragma syntax can change
+without touching it.
