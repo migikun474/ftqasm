@@ -11,7 +11,7 @@
 | 6. Circuit test runner | Complete |
 | 7. Detector inference | Complete |
 | 8. Fault-tolerance check pass | Complete |
-| 9. Fault-tolerance-aware mapping | In progress: steps 1–2 done, waiting for the owner (check-in) |
+| 9. Fault-tolerance-aware mapping | Built; waiting for the owner to accept the table in `docs/report.md` |
 | 10. IBM hardware experiment | Not started |
 
 ## Phase 0: Scaffold — 2026-12-31
@@ -595,3 +595,60 @@ runner tests, `docs/design.md`, `docs/language.md`, `IMPLEMENTATION_PLAN.md`,
 
 **Open (check-in):** the plan's question before step 3: may the router reorder CNOTs
 within a syndrome round, or only insert SWAPs?
+
+## Phase 9: steps 3–4, 2027-01-01 (waiting for the owner to accept the table)
+
+**Owner decision at the step-2 check-in:** after seeing the baseline (Qiskit
+routing drops `surface_d3` from distance 3 to 2 on every device), the owner chose
+a **SWAP-only** router: no CNOT reordering, so the cited CNOT schedule is kept.
+
+**Built:**
+- `ftqasm.mapping.route_fault_tolerantly`:
+  - placement over up to 2000 layouts, in two families (any qubit, or hubs only);
+  - a greedy SWAP router that keeps a SWAP only if no logical error of fewer
+    faults than the original distance appears;
+  - the best routing by SWAPs, then depth, or `NoRoutingFound`.
+- `circuit_depth`, a single depth measure for both routers; `route_with_qiskit` now
+  uses it too. The step-2 numbers did not change.
+- `respects`, which checks every two-qubit gate is on a device edge.
+- `--router ftqasm|qiskit` for `--device`, with ftqasm the default.
+- `scripts/routing_comparison.py`: the step-4 table, quoted in `docs/report.md`.
+- Design notes for the router in `docs/design.md`.
+
+**What was learned while building it** (recorded because it shaped the design):
+1. **Shortest paths alone failed** on heavy-hex. At some step, every
+   distance-reducing SWAP was between two used qubits, and each of those lowered
+   the distance to 2.
+2. **Detours and stepping aside**, both through unused qubits, were added next.
+   The first version oscillated: a detour step was undone by a shortest-path step,
+   giving 261 SWAPs for 5 CNOTs. Skipping arrangements already seen for the same
+   gate fixed it.
+3. **Packing was the real problem:** tight layouts left no unused qubits near the
+   action. Placing qubits only on heavy-hex hubs leaves the bridge qubits free.
+   With that layout family, heavy-hex routing keeps distance 3.
+4. **More layouts mean fewer SWAPs:** in exploratory runs (not a script),
+   routing 10, 20 and 40 layouts per family gave about 430, 300 and 240 SWAPs. 20
+   was chosen as the default, at about 30 s per device. `docs/report.md` quotes
+   only the scripted default.
+
+**Result** (`scripts/routing_comparison.py`, in `docs/report.md`):
+
+| Circuit | Device | ftqasm router | Qiskit |
+|---|---|---|---|
+| `surface_d3` | grid | 0 SWAPs, distance 3 | 20 SWAPs, distance 2 |
+| `surface_d3` | heavy-hex | 291–302 SWAPs, distance 3 | 76–80 SWAPs, distance 2 |
+| `bad_hook_order` | grid | 0 SWAPs, distance 2 | 18 SWAPs, distance 2 |
+| `bad_hook_order` | heavy-hex | 107–110 SWAPs, distance 2 | 64–67 SWAPs, distance 2 |
+| repetition codes | all | 0 SWAPs | 0 SWAPs |
+
+Every routed circuit uses only device edges and stays deterministic.
+
+**Verified:**
+- `ruff check .`, `ruff format --check .` and `pytest` (469 tests) pass.
+- `ftqasm test examples/` gives 25 passed.
+- Router tests: the grid embedding (0 SWAPs, distance 3); heavy-hex (distance 3,
+  every gate on an edge, deterministic, SWAPs carry source positions); the "none
+  found" report; a circuit with no observable; and the CLI with both routers.
+
+**Open:** the plan's "done" condition for Phase 9 is that the owner accepts the
+table in `docs/report.md`.

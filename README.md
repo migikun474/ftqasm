@@ -33,15 +33,17 @@ ftqasm check --ft examples/bad_hook_order.qasm
 reports warnings at the CNOTs whose hook errors line up with a logical operator,
 and `distance: 2 (expected 3)`.
 
-Phase 9 (in progress) maps circuits onto hardware connectivity. With
-`pip install -e ".[mapping]"`,
+Phase 9 maps circuits onto hardware connectivity. With `pip install -e ".[mapping]"`:
 
 ```bash
+ftqasm check --ft --device fake_sherbrooke --router qiskit examples/surface_d3.qasm
 ftqasm check --ft --device fake_sherbrooke examples/surface_d3.qasm
 ```
 
-routes the surface code onto a fake IBM heavy-hex device with Qiskit, then
-re-checks it. The distance drops from 3 to 2; see [docs/report.md](docs/report.md).
+The first routes the surface code onto a fake IBM heavy-hex device with Qiskit, and
+the distance drops from 3 to 2. The second uses ftqasm's router, which only keeps
+SWAPs that do not lower the distance, so it stays 3, at the cost of more SWAPs. See
+[docs/report.md](docs/report.md).
 
 See [IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md) for progress.
 

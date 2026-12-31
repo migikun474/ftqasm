@@ -453,3 +453,49 @@ and the distance need no notion of data qubits, so they run as usual.
 
 Both print a note with the SWAP count and depth. Qiskit is an optional dependency:
 `pip install -e ".[mapping]"`.
+
+### The fault-tolerance-preserving router (`route_fault_tolerantly`)
+
+Phase 9, step 3. With the owner's choice, it uses **SWAPs only**: the circuit's own
+CNOT order, which carries its hook-error design, is never changed.
+
+1. **Placement** (`_layouts`) generates up to 2000 initial layouts.
+   - Each layout places the qubits one at a time, in breadth-first order of their
+     interactions. Each goes on the free physical qubit with the lowest
+     gate-weighted distance to its already-placed partners.
+   - Layouts differ in the starting physical qubit and in random tie-breaking
+     (seed 7).
+   - There are two families: any physical qubit, or only the best-connected ones
+     (heavy-hex hubs). The second leaves the qubits between hubs unused, so the
+     router can pass through them.
+   - A layout's score is Σ over two-qubit gates of (distance − 1): a lower bound on
+     the SWAPs it needs.
+2. **Routing** (`_Router`) takes the best 20 layouts of each family. It walks the
+   circuit in order, and while a two-qubit gate's qubits are not neighbours it
+   inserts one SWAP, trying in order:
+   1. a step along a shortest path onto an unused qubit;
+   2. a detour through unused qubits;
+   3. moving a blocking qubit aside onto an unused qubit;
+   4. a step onto a used qubit.
+
+   Ties are broken by a lookahead: the total distance of the next 12 two-qubit
+   gates.
+   - **The rule:** a SWAP is kept only if the whole circuit, routed so far plus
+     the SWAP plus the rest relabelled to the new layout, still has no undetectable
+     logical error of fewer faults than the original distance. For distances up to
+     5 this uses the exhaustive search over at most 4 faults, which is exact and
+     takes milliseconds; beyond that, Stim's search.
+   - **No circles:** a SWAP that returns to an arrangement already reached for the
+     same gate is skipped.
+   - **Positions:** each inserted SWAP carries the source position of the gate it
+     was inserted for.
+3. **Choice:** the routing with the fewest SWAPs, then the lowest depth. If no
+   layout routes, `NoRoutingFound` ("no fault-tolerance-preserving routing found
+   within limits") is raised, never a circuit that loses distance.
+
+Measurements keep their order, so records and detectors carry over unchanged. The
+results against Qiskit's router are in `docs/report.md`.
+
+**CLI.** `--device D` now routes with this router by default; `--router qiskit`
+selects the Qiskit baseline. The router needs the circuit's distance, so the
+circuit must declare an observable.
