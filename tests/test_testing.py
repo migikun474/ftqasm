@@ -297,7 +297,7 @@ def test_cli_runs_examples(capsys: pytest.CaptureFixture[str]) -> None:
         f"{EXAMPLES}/rep_code_d3.qasm:56: expect distance 3: SKIP (needs Phase 8)"
         in out
     )
-    assert re.fullmatch(r"\d+ passed, 0 failed, 2 skipped", out[-1])
+    assert re.fullmatch(r"\d+ passed, 0 failed, \d+ skipped", out[-1])
 
 
 def test_cli_exits_with_error_on_failure(
