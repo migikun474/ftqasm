@@ -48,3 +48,10 @@ m[2] = measure d[2];
 #pragma detector m[0] m[1] syn[0]
 #pragma detector m[1] m[2] syn[1]
 #pragma observable 0 m[0]
+
+#pragma expect deterministic
+#pragma expect qubits 5
+#pragma expect gateset cx
+#pragma expect equivalent rep_code_d3_unrolled.qasm
+#pragma expect distance 3
+#pragma expect ft

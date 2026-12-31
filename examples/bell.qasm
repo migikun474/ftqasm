@@ -11,3 +11,7 @@ c[0] = measure q[0];
 c[1] = measure q[1];
 
 #pragma detector c[0] c[1]
+
+#pragma expect deterministic
+#pragma expect qubits 2
+#pragma expect gateset h cx
