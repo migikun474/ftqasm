@@ -7,8 +7,9 @@
   feedback, e.g. `CX rec[-1] 3`.
 - Record indices are absolute in the IR and become Stim's relative `rec[-k]` here.
 - Operations are grouped into time steps (layers) separated by TICK. A layer ends
-  when the next operation touches a qubit already used in it, or depends on a
-  measurement made in it. A barrier also ends the layer. See docs/design.md.
+  when the next operation touches a qubit already used in it, depends on a
+  measurement made in it, or is a different kind (gates and measurements/resets
+  never share a layer). A barrier also ends the layer. See docs/design.md.
 
 All unsupported operations are collected and raised together as `StimTargetError`.
 """
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 import stim
 
 from ftqasm import ir
-from ftqasm.noise import Layer, NoiseModel, UnsupportedByNoiseModel
+from ftqasm.noise import Layer, NoiseModel
 
 ANGLE_TOLERANCE = 1e-9
 
@@ -44,6 +45,11 @@ _QUARTER_TURNS = {
 }
 
 _PAULIS = ("X", "Y", "Z")
+
+# The two kinds of layer. Measurements and resets are slow on superconducting
+# hardware, so they never share a time step with gates.
+GATE_LAYER = "gate"
+MEASURE_RESET_LAYER = "measure/reset"
 
 
 @dataclass(frozen=True)
@@ -96,6 +102,7 @@ class _Emitter:
         self.measurements = 0
         self.layer_used: set[int] = set()
         self.layer_measured_or_reset: set[int] = set()
+        self.layer_kind = GATE_LAYER
         self.layer_first_record = 0  # measurements made before this layer
 
     def run(self) -> stim.Circuit:
@@ -114,14 +121,17 @@ class _Emitter:
 
     # --- layers -------------------------------------------------------------------
 
-    def touch(self, qubits: tuple[int, ...], depends_on: int | None = None) -> None:
-        """Start a new layer if `qubits` (or `depends_on`) clash with this one."""
-        clash = not self.layer_used.isdisjoint(qubits)
+    def touch(
+        self, qubits: tuple[int, ...], kind: str, depends_on: int | None = None
+    ) -> None:
+        """Start a new layer if this operation cannot join the current one."""
+        clash = not self.layer_used.isdisjoint(qubits) or kind != self.layer_kind
         if depends_on is not None and depends_on >= self.layer_first_record:
             clash = True
         if clash:
             self.end_layer(tick=True)
         self.layer_used.update(qubits)
+        self.layer_kind = kind
 
     def end_layer(self, tick: bool) -> None:
         """Add idle noise for the layer and, between layers, a TICK."""
@@ -144,13 +154,13 @@ class _Emitter:
             case ir.Gate():
                 self.gate(op)
             case ir.Measure(qubit=qubit):
-                self.touch((qubit,))
+                self.touch((qubit,), MEASURE_RESET_LAYER)
                 self.layer_measured_or_reset.add(qubit)
                 self.lines += self.noise.before_measure(qubit)
                 self.lines.append(f"M {qubit}")
                 self.measurements += 1
             case ir.Reset(qubit=qubit):
-                self.touch((qubit,))
+                self.touch((qubit,), MEASURE_RESET_LAYER)
                 self.layer_measured_or_reset.add(qubit)
                 self.lines.append(f"R {qubit}")
                 self.lines += self.noise.after_reset(qubit)
@@ -168,7 +178,6 @@ class _Emitter:
         except ValueError as err:
             self.error(gate, str(err))
             return
-        targets = " ".join(str(q) for q in gate.qubits)
         if gate.condition is not None:
             if name not in _PAULIS:
                 self.error(
@@ -178,12 +187,12 @@ class _Emitter:
                 )
                 return
             # Feedback is a Pauli-frame update, so no noise is added to it.
-            self.touch(gate.qubits, depends_on=gate.condition)
-            self.lines.append(f"C{name} {self.rec(gate.condition)} {targets}")
+            self.touch(gate.qubits, GATE_LAYER, depends_on=gate.condition)
+            (target,) = gate.qubits
+            self.lines.append(f"C{name} {self.rec(gate.condition)} {target}")
             return
-        self.touch(gate.qubits)
-        self.lines.append(f"{name} {targets}")
-        try:
-            self.lines += self.noise.after_gate(name, gate.qubits)
-        except UnsupportedByNoiseModel as err:
-            self.error(gate, str(err))
+        # A noise model may first rewrite the gate into its native gate set.
+        for native, qubits in self.noise.native_gates(name, gate.qubits):
+            self.touch(qubits, GATE_LAYER)
+            self.lines.append(f"{native} " + " ".join(str(q) for q in qubits))
+            self.lines += self.noise.after_gate(native, qubits)
