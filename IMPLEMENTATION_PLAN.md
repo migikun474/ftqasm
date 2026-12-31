@@ -214,7 +214,7 @@ In a `Gate`, `condition` is the measurement record index the gate depends on.
 1. **Gate map:** `x y z h s sdg cx cz swap id` → `X Y Z H S S_DAG CX CZ SWAP I`. Also: `measure` → `M`, `reset` → `R`, `Detector` → `DETECTOR rec[-k] ...` and `Observable` → `OBSERVABLE_INCLUDE(k) rec[-k] ...`. Convert absolute record indices to Stim's relative `rec[-k]` form at the point of emission.
 2. **Angle gates.** `rz(θ)`, `rx(θ)` and `ry(θ)` are accepted only when θ is a multiple of π/2, within a tolerance of 1e-9. Map them to Clifford gates, ignoring global phase. For example, `rz(pi/2)` → `S`, `rz(pi)` → `Z`, `rz(-pi/2)` → `S_DAG`, and `rx(pi/2)` → `SQRT_X`. Anything else, including `t` and `tdg`, is an error naming the source line: "non-Clifford gate not supported by the stim target".
 3. **Conditional gates.** A conditional Pauli `X`, `Y` or `Z` becomes Stim feedback, e.g. `CX rec[-k] target`. Any other conditional gate is an error with the source line.
-4. **Barriers** emit `TICK`. Also emit a `TICK` between "layers": a layer ends when the next operation touches a qubit already used in the current layer. Document this rule in `docs/design.md`.
+4. **Barriers** emit `TICK`. Also emit a `TICK` between "layers": a layer ends when the next operation touches a qubit already used in the current layer. Document this rule in `docs/design.md`. (Added with the owner's approval in Phase 5: measurements and resets never share a layer with gates, and feedback starts a new layer if it depends on a measurement in the current one.)
 
 ### 5b. Noise models (`noise.py`)
 
@@ -225,7 +225,7 @@ Noise is inserted while emitting Stim, chosen with `--noise none|depolarizing:p|
   - `DEPOLARIZE2(p)` after each 2-qubit gate
   - `X_ERROR(p)` before each `M` and after each `R`
   - idle qubits get no noise in this model
-- **`si1000:p`:** the superconducting-inspired model from Gidney, Newman, Fowler and Broughton, *A Fault-Tolerant Honeycomb Memory* (2021). Before implementing, look up the exact per-operation rates in that paper and copy them into `docs/design.md` with the citation. If you cannot find the paper's table, stop and ask; do not fill in rates from memory. This model needs idle noise on qubits not used in a layer, so it depends on the `TICK` layering from 5a.
+- **`si1000:p`:** the superconducting-inspired model from Gidney, Newman, Fowler and Broughton, *A Fault-Tolerant Honeycomb Memory* (2021). Before implementing, look up the exact per-operation rates in that paper and copy them into `docs/design.md` with the citation. If you cannot find the paper's table, stop and ask; do not fill in rates from memory. This model needs idle noise on qubits not used in a layer, so it depends on the `TICK` layering from 5a. (Decided with the owner in Phase 5: SI1000's only two-qubit gate is CZ, so under `si1000` CX is emitted as H·CZ·H and SWAP as three such CXs.)
 
 ### 5c. OpenQASM 3 back end (`backends/qasm3_backend.py`)
 

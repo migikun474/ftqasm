@@ -115,3 +115,41 @@ def test_compile_reports_semantic_errors(
     bad.write_text("qubit q;\nfoo q;\n")
     assert main(["compile", str(bad), "--target", "ir"]) == ERROR_EXIT_CODE
     assert capsys.readouterr().err == f"{bad}:2:1: error: unknown gate 'foo'\n"
+
+
+def test_compile_stim_with_noise(capsys: pytest.CaptureFixture[str]) -> None:
+    path = str(EXAMPLES / "bell.qasm")
+    assert (
+        main(["compile", path, "--target", "stim", "--noise", "depolarizing:0.01"]) == 0
+    )
+    assert capsys.readouterr().out.splitlines()[:2] == ["H 0", "DEPOLARIZE1(0.01) 0"]
+
+
+def test_compile_qasm3(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["compile", str(EXAMPLES / "bell.qasm"), "--target", "qasm3"]) == 0
+    assert capsys.readouterr().out.startswith("OPENQASM 3.0;\n")
+
+
+def test_compile_stim_reports_unsupported_gates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.qasm"
+    bad.write_text("qubit q;\nh q;\nt q;\n")
+    assert main(["compile", str(bad), "--target", "stim"]) == ERROR_EXIT_CODE
+    assert capsys.readouterr().err == (
+        f"{bad}:3:1: error: non-Clifford gate 't' not supported by the stim target\n"
+    )
+
+
+def test_compile_bad_noise_spec(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["compile", "x.qasm", "--target", "stim", "--noise", "depolarizing:2"])
+    assert exc.value.code == 2
+    assert "must be between 0 and 0.75" in capsys.readouterr().err
+
+
+def test_noise_needs_stim_target(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["compile", "x.qasm", "--target", "ir", "--noise", "depolarizing:0.1"])
+    assert exc.value.code == 2
+    assert "--noise only applies to --target stim" in capsys.readouterr().err

@@ -7,7 +7,7 @@
 | 2. Parser and AST | Complete |
 | 3. Semantic analysis | Complete |
 | 4. Lowering to IR | Complete |
-| 5. Back ends and noise models | Not started |
+| 5. Back ends and noise models | Complete (minimum viable product) |
 | 6. Circuit test runner | Not started |
 | 7. Detector inference | Not started |
 | 8. Fault-tolerance check pass | Not started |
@@ -236,3 +236,82 @@ Every detector is a parity that is 0 without noise. Phase 5's noiseless Stim run
 will check this by simulation.
 
 **Verified:** `ruff check .`, `ruff format --check .`, `pytest` (227 tests) pass.
+
+## Phase 5: Back ends and noise models — 2026-12-31
+
+**Built:**
+- `src/ftqasm/backends/stim_backend.py`: `to_stim(circuit, noise) -> stim.Circuit`.
+  - It maps gates, rotations at multiples of π/2 and Pauli feedback, converts
+    absolute records to `rec[-k]`, and groups operations into TICK-separated layers.
+  - Unsupported operations (`t`, `tdg`, other angles, non-Pauli conditional gates)
+    are collected and raised together, each with its source position. An inlined
+    gate's error also names the gate and its body line.
+- `src/ftqasm/noise.py`: `parse_noise` and the models `none`, `depolarizing:p` and
+  `si1000:p`, called through four hooks: after a gate, before a measurement, after a
+  reset, and at the end of a layer.
+- `src/ftqasm/backends/qasm3_backend.py`: `to_qasm3(circuit)`, a flat OpenQASM 3
+  program with a single qubit register.
+- `ftqasm compile --target ir|stim|qasm3 [--noise MODEL]`. `--noise` other than
+  `none` is only allowed with `--target stim`.
+- `docs/design.md`: the gate and rotation maps, the TICK layering rule, the noise
+  models with the SI1000 citation, and the OpenQASM 3 output format.
+- README: a working `compile` example.
+
+**SI1000 source.** The rates were read from Gidney, Newman, Fowler and Broughton,
+"A Fault-Tolerant Honeycomb Memory", Quantum 5, 605 (2021), arXiv:2108.10457:
+Table 2 (SI1000 column, page 4) and Table 1 (definitions). They were extracted from
+the arXiv PDF with `pdftotext`, not filled in from memory. They are: CZ(p),
+AnyClifford1(p/10), InitZ(2p), MZ(5p), Idle(p/10), ResonatorIdle(2p), with the rules
+stacking. `docs/design.md` has the table.
+
+**Files:** `src/ftqasm/backends/stim_backend.py`, `src/ftqasm/backends/qasm3_backend.py`,
+`src/ftqasm/noise.py`, `src/ftqasm/cli.py`, `pyproject.toml`, `README.md`,
+`docs/design.md`, `tests/conftest.py`, `tests/test_stim_backend.py`,
+`tests/test_noise.py`, `tests/test_qasm3_backend.py`, `tests/test_cli.py`.
+
+**Dependencies:** `qiskit` and `qiskit-qasm3-import` were added to the `dev` extra
+only. The plan requires a test that the OpenQASM 3 output loads with
+`qiskit.qasm3.loads`, and that loader needs `qiskit-qasm3-import`. Neither is needed
+to run ftqasm. Tested with stim 1.16.0, qiskit 2.6.3 and qiskit-qasm3-import 0.6.0.
+
+**Decisions:**
+- Empty layers never get a `TICK`, so a barrier only ends a non-empty layer. This
+  keeps idle noise from being added for time steps that do nothing.
+- Feedback that depends on a measurement in the current layer starts a new layer.
+- A conditional gate is accepted when its Stim form is X, Y or Z, so
+  `if (c) rz(pi) q;` becomes `CZ rec[-k] q`. A global phase controlled by a classical
+  bit is unobservable.
+- Feedback gets no noise; it is treated as a Pauli-frame update.
+- The OpenQASM 3 output keeps non-Clifford gates, because hardware can run them.
+- Noise strengths are bounded so that every Stim channel is valid: p ≤ 0.75 for
+  depolarizing, and p ≤ 0.2 for si1000 (because of MZ(5p)).
+
+**Owner decisions (asked together, after the clear parts were built):**
+1. **si1000 and CX/SWAP:** decompose to the paper's gate set. Under `si1000`, CX is
+   emitted as H·CZ·H on the target and SWAP as three such CXs. The noise hooks gained
+   `native_gates`, which only SI1000 overrides. The temporary
+   "not decided yet" error for CX under si1000 was removed.
+2. **Layering:** measurements and resets never share a time step with gates. Each
+   round's ancilla measurements in `rep_code_d3.qasm` now form one time step. This
+   changes the TICK positions for every noise model, so the hand-written expected
+   circuit was re-derived by hand under the new rule.
+
+The plan's 5a.4 and 5b were annotated with both decisions, and `docs/design.md`
+describes them.
+
+**Verified:** `ruff check .`, `ruff format --check .`, `pytest` (304 tests) pass,
+locally and in CI on Python 3.11 and 3.12.
+- **Main correctness test:** every example runs noiselessly in Stim with all-zero
+  detectors and observables over 1000 shots. This also holds under `si1000:0`.
+- **Hand-written circuits:** `rep_code_d3.qasm` matches one with no noise, `bell.qasm`
+  one with depolarizing noise, and a small circuit one with si1000 (CX decomposition,
+  idle and resonator-idle noise).
+- **Decompositions:** each si1000 decomposition (CX, SWAP) has the same tableau as
+  the original gate.
+- **Qiskit:** the OpenQASM 3 output loads with the right numbers of qubits, clbits
+  and operations.
+- **Errors:** `t` and non-Pauli conditional gates give errors at their source lines.
+- **README:** the example `ftqasm compile examples/rep_code_d3.qasm --target stim
+  --noise depolarizing:0.001` runs.
+
+**The minimum viable product is complete** (plan, Phase 5).

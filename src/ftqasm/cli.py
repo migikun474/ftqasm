@@ -5,9 +5,12 @@ import sys
 from pathlib import Path
 
 from ftqasm.ast import format_ast
+from ftqasm.backends.qasm3_backend import to_qasm3
+from ftqasm.backends.stim_backend import StimTargetError, to_stim
 from ftqasm.ir import format_circuit
 from ftqasm.lexer import LexError
 from ftqasm.lower import lower
+from ftqasm.noise import NoiseModel, NoiseSpecError, parse_noise
 from ftqasm.parser import ParseError, ParseResult, parse
 from ftqasm.semantic import Analysis, analyze
 
@@ -21,7 +24,7 @@ SUBCOMMANDS: dict[str, str] = {
     "test": "run the '#pragma expect' assertions in .qasm files",
 }
 
-TARGETS = ("ir",)
+TARGETS = ("ir", "stim", "qasm3")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,20 +36,39 @@ def build_parser() -> argparse.ArgumentParser:
     for name, help_text in SUBCOMMANDS.items():
         sub = subparsers.add_parser(name, help=help_text)
         sub.add_argument("path", help="a .qasm file (or a directory, for 'test')")
-    subparsers.choices["compile"].add_argument(
+    compile_parser = subparsers.choices["compile"]
+    compile_parser.add_argument(
         "--target", choices=TARGETS, required=True, help="output format"
+    )
+    compile_parser.add_argument(
+        "--noise",
+        type=noise_argument,
+        default=NoiseModel(),
+        metavar="MODEL",
+        help="none (default), depolarizing:p or si1000:p; --target stim only",
     )
     return parser
 
 
+def noise_argument(text: str) -> NoiseModel:
+    try:
+        return parse_noise(text)
+    except NoiseSpecError as err:
+        raise argparse.ArgumentTypeError(str(err)) from None
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "compile":
+        noisy = type(args.noise) is not NoiseModel
+        if noisy and args.target != "stim":
+            parser.error("--noise only applies to --target stim")
+        return run_compile(args.path, args.target, args.noise)
     if args.command == "parse":
         return run_parse(args.path)
     if args.command == "check":
         return run_check(args.path)
-    if args.command == "compile":
-        return run_compile(args.path, args.target)
     print(f"ftqasm {args.command}: not implemented yet", file=sys.stderr)
     return NOT_IMPLEMENTED_EXIT_CODE
 
@@ -67,7 +89,7 @@ def run_check(path: str) -> int:
     return 0
 
 
-def run_compile(path: str, target: str) -> int:
+def run_compile(path: str, target: str, noise: NoiseModel) -> int:
     result = read_and_parse(path)
     if result is None:
         return ERROR_EXIT_CODE
@@ -75,8 +97,18 @@ def run_compile(path: str, target: str) -> int:
     if analysis is None:
         return ERROR_EXIT_CODE
     circuit = lower(result.program, analysis)
-    assert target == "ir"
-    print(format_circuit(circuit))
+    if target == "ir":
+        print(format_circuit(circuit))
+    elif target == "qasm3":
+        print(to_qasm3(circuit), end="")
+    else:
+        try:
+            print(to_stim(circuit, noise))
+        except StimTargetError as err:
+            for e in err.errors:
+                o = e.origin
+                print(f"{path}:{o.line}:{o.col}: error: {e.message}", file=sys.stderr)
+            return ERROR_EXIT_CODE
     return 0
 
 
