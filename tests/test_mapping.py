@@ -9,9 +9,14 @@ from ftqasm.cli import ERROR_EXIT_CODE, main
 from ftqasm.ft_check import check_ft
 from ftqasm.mapping import (
     MappingError,
+    NoRoutingFound,
+    Routed,
+    circuit_depth,
     coupling_edges,
     device_edges,
     grid_edges,
+    respects,
+    route_fault_tolerantly,
     route_with_qiskit,
     undirected,
 )
@@ -133,13 +138,25 @@ def test_conditional_gates_survive_routing(to_ir: ToIR) -> None:
 # --- the CLI ---------------------------------------------------------------------
 
 
-def test_check_ft_with_device(capsys: pytest.CaptureFixture[str]) -> None:
+def test_check_ft_with_qiskit_router(capsys: pytest.CaptureFixture[str]) -> None:
     path = EXAMPLES / "surface_d3.qasm"
-    assert main(["check", "--ft", "--device", "grid", str(path)]) == ERROR_EXIT_CODE
+    args = ["check", "--ft", "--device", "grid", "--router", "qiskit", str(path)]
+    assert main(args) == ERROR_EXIT_CODE
     captured = capsys.readouterr()
     assert "distance: 2 (expected 3)" in captured.out
     assert f"{path}: note: routed onto grid with Qiskit: " in captured.err
     assert "check (b) skipped: SWAPs move the data qubits" in captured.err
+
+
+def test_check_ft_with_ftqasm_router(capsys: pytest.CaptureFixture[str]) -> None:
+    path = EXAMPLES / "surface_d3.qasm"
+    assert main(["check", "--ft", "--device", "grid", str(path)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"distance: 3\n{path}: no dangerous single faults\n"
+    assert (
+        f"{path}: note: routed onto grid with the ftqasm router: 0 SWAPs, depth 24"
+        in captured.err
+    )
 
 
 def test_compile_with_device(capsys: pytest.CaptureFixture[str]) -> None:
@@ -162,3 +179,67 @@ def test_device_on_check_needs_ft(capsys: pytest.CaptureFixture[str]) -> None:
         main(["check", "--device", "grid", str(EXAMPLES / "bell.qasm")])
     assert exc.value.code == 2
     assert "--device only applies to check with --ft" in capsys.readouterr().err
+
+
+# --- the fault-tolerance-preserving router (Phase 9, step 3) ---------------------
+
+
+def test_circuit_depth(to_ir: ToIR) -> None:
+    src = (
+        "qubit[3] q; bit[1] c;\n"
+        "h q[0]; h q[1];\n"  # step 1
+        "cx q[0], q[1];\n"  # step 2
+        "c[0] = measure q[0];\n"  # step 3
+        "if (c[0]) x q[2];\n"  # step 4: waits for the measurement
+        "barrier q[1], q[2];\n"
+        "h q[1];\n"  # step 5: after the barrier lines q[1] up with q[2]
+    )
+    assert circuit_depth(to_ir(src)) == 5
+
+
+def test_ftqasm_router_embeds_the_surface_code_in_a_grid(to_ir: ToIR) -> None:
+    circuit = example(to_ir, "surface_d3")
+    edges = coupling_edges("grid", 17)
+    routed = route_fault_tolerantly(circuit, edges)
+    assert (routed.swaps, routed.depth) == (0, circuit_depth(circuit))
+    assert respects(routed, edges)
+    report = check_ft(routed.circuit)
+    assert report.distance is not None and report.distance.value == 3
+
+
+def test_ftqasm_router_keeps_distance_on_heavy_hex(to_ir: ToIR) -> None:
+    circuit = example(to_ir, "surface_d3")
+    edges = coupling_edges("fake_torino", 17)
+    routed = route_fault_tolerantly(circuit, edges, routed_layouts=10)
+    assert routed.swaps > 0
+    assert respects(routed, edges)
+    assert not to_stim(routed.circuit).compile_detector_sampler().sample(300).any()
+    report = check_ft(routed.circuit)
+    assert report.distance is not None and report.distance.value == 3
+    # Every SWAP carries the position of the gate it was inserted for.
+    swaps = [
+        op for op in routed.circuit.ops if isinstance(op, ir.Gate) and op.name == "swap"
+    ]
+    assert all(
+        op.origin.gates and op.origin.gates[-1].gate == "extract" for op in swaps
+    )
+
+
+def test_ftqasm_router_says_when_it_finds_nothing(to_ir: ToIR) -> None:
+    circuit = example(to_ir, "surface_d3")
+    edges = coupling_edges("fake_torino", 17)
+    with pytest.raises(NoRoutingFound) as exc:
+        route_fault_tolerantly(circuit, edges, max_layouts=4, routed_layouts=1)
+    assert str(exc.value) == "no fault-tolerance-preserving routing found within limits"
+
+
+def test_ftqasm_router_needs_an_observable(to_ir: ToIR) -> None:
+    with pytest.raises(MappingError, match="declare an observable"):
+        route_fault_tolerantly(example(to_ir, "bell"), coupling_edges("grid", 2))
+
+
+def test_respects(to_ir: ToIR) -> None:
+    circuit = to_ir("qubit[2] q;\ncx q[0], q[1];")
+    routed = Routed(circuit, (0, 2), 0, 1, 1)
+    assert respects(routed, [(0, 2)])
+    assert not respects(routed, [(0, 1), (1, 2)])
