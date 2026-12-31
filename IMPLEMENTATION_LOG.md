@@ -9,7 +9,7 @@
 | 4. Lowering to IR | Complete |
 | 5. Back ends and noise models | Complete (minimum viable product) |
 | 6. Circuit test runner | Complete |
-| 7. Detector inference | Not started |
+| 7. Detector inference | Complete |
 | 8. Fault-tolerance check pass | Not started |
 | 9. Fault-tolerance-aware mapping | Not started |
 | 10. IBM hardware experiment | Not started |
@@ -364,3 +364,72 @@ locally and in CI on Python 3.11 and 3.12.
   fails when one CNOT has its control and target swapped, in both the tableau case
   and the error-model case. In the error-model case, the swapped circuit still
   passes `deterministic`.
+
+## Phase 7: Detector inference — 2026-12-31
+
+**Built:**
+- `src/ftqasm/detectors.py`: `infer_detectors(circuit) -> Inference` and
+  `ensure_detectors(circuit)`, which infers only when a circuit measures but has no
+  detectors. It implements the plan's method:
+  - sample S = m + 64 noiseless shots, XOR with the reference sample;
+  - take the GF(2) null space;
+  - pick a basis from time-like candidates, then boundary candidates;
+  - stop with a report if they cannot reach full rank.
+- The GF(2) helpers `gf2_rank` and `gf2_null_space` are written with numpy, so no
+  new dependency is needed.
+- **Wiring:** `ftqasm compile --target stim|ir` infers and prints a note; `--target
+  qasm3` does not infer. In `ftqasm test`, `deterministic` and `equivalent` infer as
+  needed, including for the other file of `equivalent`.
+- **New examples:**
+  - `examples/surface_d3.qasm`: the 17-qubit rotated surface code, Z memory,
+    3 rounds.
+  - `examples/rep_code_d5.qasm`: the distance-5 repetition code, 5 rounds.
+- **Docs:** a "Detector inference" section in `docs/design.md`, and a note in
+  `docs/language.md`.
+
+**surface_d3 source.** The CNOT orders come from Tomita & Svore, "Low-distance
+surface codes under realistic quantum noise", Phys. Rev. A 90, 062320 (2014),
+arXiv:1404.3747:
+- Sec. II.1: X stabilizers use the order top, left, right, bottom (b, a, d, c).
+- Sec. III.2: Z stabilizers use top right, bottom right, top left, bottom left
+  (b, d, a, c), chosen so the hook pair is perpendicular to the logical chain.
+
+The text was read from the arXiv PDF with `pdftotext`, and the quotes were checked
+against it. The paper describes the standard order on diamond-shaped patches; I
+mapped it to square plaquettes using the paper's own labels (b = top right,
+d = bottom right, a = top left, c = bottom left, as in Sec. III.2). I also chose the
+layout's orientation, so that the logical Z is horizontal as the paper's rule
+requires. The file's header comment cites the source. The plan lists
+`surface_d3.qasm` under Phase 8, but Phase 7's "done" condition needs it, so it was
+written now with its citation. Its `expect distance 3` and `expect ft` stay SKIP
+until Phase 8 checks them.
+
+**Decisions:**
+- **Observables are added to the basis before any candidate.** This is the main
+  deviation from the plan's text. Without noise, the logical value of a memory
+  experiment is deterministic, so the null space has one more dimension than the
+  detectors: 9 vs 8 for `rep_code_d3`. Without this step, a data measurement such
+  as m[0] alone would be accepted as a "detector", and the span test against the
+  hand-written detectors would fail. With it, `rep_code_d3` infers exactly its
+  hand-written detectors. If a file declares no observable, the logical value is
+  reported as a missing parity, with a hint to declare it.
+- **Single-measurement candidates are for ancillas only,** as the plan says. A qubit
+  is an ancilla if it is measured more than once, or if a partner is measured after
+  it. This also works for single-round circuits, where ancillas are measured once.
+- **Boundary candidates** use only each ancilla's last measurement and its last
+  window of interactions. Using earlier rounds would give valid but non-local
+  detectors that span rounds.
+- **Detector order:** inferred detectors are sorted by their last record, and each
+  is placed right after that measurement in the IR.
+- **Seeds:** sampling uses a fixed seed (0), so inference is reproducible.
+
+**Verified:**
+- `ruff check .`, `ruff format --check .` and `pytest` (388 tests) pass.
+- `ftqasm test examples/` gives 15 passed, 0 failed, 6 skipped (Phase 8).
+- For every example with hand-written detectors (bell, rep_code_d3, its unrolled
+  copy, rep_code_d5, surface_d3), removing them and inferring gives a basis of the
+  same size that spans the same GF(2) space. Every inferred circuit passes
+  `expect deterministic`.
+- Also tested: the missing-observable report, a GHZ circuit with no local
+  candidates (reported, not guessed), non-Clifford input, detector placement, and
+  `equivalent` with one side inferred.
