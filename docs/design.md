@@ -162,7 +162,8 @@ Tests live inside circuit files as `#pragma expect ...` lines.
 - `ftqasm test PATH` runs every `expect` pragma in `PATH`, or in every `.qasm` file
   under it, searched recursively.
 - It prints one line per assertion, `file:line: assertion: PASS`,
-  `... FAIL (reason)` or `... SKIP (needs Phase N)`, then a summary.
+  `... FAIL (reason)` or `... SKIP (needs Phase N)`, then a summary. Since Phase 8
+  every assertion is implemented, so nothing is skipped.
 - It exits with 1 if anything failed.
 - A file that does not parse or check counts as one failure.
 - Files without `expect` pragmas print nothing.
@@ -174,7 +175,8 @@ Tests live inside circuit files as `#pragma expect ...` lines.
 | `qubits n` | The flattened program has exactly `n` qubits: the size of `qubit[N] q;` in the OpenQASM 3 output, counting declared qubits even if unused. |
 | `gateset g ...` | Every gate in the flattened program (after inlining) is in the list. Measurements, resets and barriers are not gates and are always allowed. Naming something that is not a built-in gate, such as `measure` or a custom gate, fails, because it can never appear in the flattened program. |
 | `equivalent path.qasm` | The two programs are equivalent, as below. `path` is relative to the file containing the pragma. |
-| `distance d`, `ft` | Skipped until Phase 8. |
+| `distance d` | The circuit-level distance (see "Fault-tolerance check") is exactly `d`. Fails if the circuit has no observable. |
+| `ft` | No dangerous single fault: checks (a) and (b) give no warnings. If check (b) was skipped for lack of `data_qubits` or `code_distance`, the PASS says so. |
 
 ### How equivalence is checked
 
@@ -268,3 +270,141 @@ its detectors.
 For example, a GHZ state measured once per qubit has deterministic pairwise
 parities, but none of them are candidates, so it is reported as missing rather
 than guessed.
+
+## Fault-tolerance check (`ft_check.py`, `ftqasm check --ft`)
+
+### Definitions
+
+- **Fault location:** the point right after a gate, a reset or a measurement.
+  Barriers and idle qubits are not fault locations. Feedback gates are.
+- **Single fault:**
+  - one Pauli (X, Y or Z) on the qubit after a 1-qubit operation, including a
+    reset or a measurement (a Pauli after a measurement acts on the post-measurement
+    state);
+  - any of the 15 non-identity 2-qubit Paulis after a 2-qubit gate;
+  - a flipped measurement result. The state is not changed: Stim's `M(p)`.
+- **Dangerous single fault**, either of:
+  - **(a)** it flips a logical observable and no detector;
+  - **(b)** it leaves an error on the data qubits that the code cannot correct.
+    This is reported when the error's *effective weight* is above
+    t = ⌊(d−1)/2⌋, **and** the fault is part of an undetectable logical error of
+    fewer than d faults. Here d is from `#pragma code_distance`, and the data qubits
+    are from `#pragma data_qubits`. Without both pragmas, check (b) is skipped with
+    a note.
+- **Circuit-level distance:** the smallest number of single faults that together
+  flip an observable and no detector.
+
+### Why check (b) is not just "weight > t"
+
+The plan first defined (b) as "a data-qubit error of weight above ⌊(d−1)/2⌋". Taken
+literally, that flags 58 places in the correct `surface_d3.qasm`, for two reasons.
+1. **Harmless hooks.** Every surface-code schedule has *hook errors*: a fault on an
+   ancilla halfway through its CNOTs spreads to two data qubits. A good CNOT order
+   does not remove hooks; it makes them perpendicular to the logical operator they
+   could otherwise complete. Such a weight-2 error is still corrected.
+2. **Stabilizers.** Some faults spread to a whole stabilizer, e.g. an X on an X
+   ancilla right after its first H becomes X0 X1 X3 X4. That has weight 4 but
+   changes nothing at all.
+
+The owner approved the two-part rule above (Phase 8). In it:
+- **Effective weight** is the weight of the lightest data error with the same
+  effect on every later detector and observable, so stabilizer parts do not count.
+- **Part of a logical error of fewer than d faults** is what tells an aligned hook
+  from a perpendicular one. It is decided in the same error model as the distance.
+
+Measured on the examples: the rule gives 0 warnings for `surface_d3.qasm`, and 6
+for `bad_hook_order.qasm`, at the CNOT lines whose faults leave aligned pairs.
+Two other rules were tried and rejected:
+- Effective weight alone gives 16 warnings on the correct circuit, because
+  perpendicular hooks really are weight 2.
+- "Minimum-weight decoding of the leftover error" depends on the decoder. A
+  decoder that counts Y as weight 1 cannot tell X1·Z4 from Y4·X6, and gave 16–24
+  false warnings.
+
+### Method
+
+1. **Fault circuit.** The IR is emitted to Stim with one noise channel after every
+   operation: `DEPOLARIZE1` / `DEPOLARIZE2` after gates and resets, and `M(p)` plus
+   `DEPOLARIZE1` for measurements. Each channel is tagged with its IR operation
+   (`DEPOLARIZE2[op17](0.001) 3 12`), so every error Stim reports leads back to an
+   operation, and from there to the source line and column, and to the gate-body
+   line if it was inlined. The probability (0.001) does not matter; only which
+   errors exist does.
+2. **Check (a)** uses Stim's detector error model (`decompose_errors=False`). Every
+   mechanism that flips observables and no detectors is explained with
+   `explain_detector_error_model_errors` to find its circuit locations.
+3. **Check (b)** simulates every single fault in its own instance of Stim's
+   `FlipSimulator`, with stabilizer randomization off, so an instance carries only
+   its own fault.
+   - **Where the leftover error is read:** at the end of the fault's round, just
+     before the first measurement after the fault. The ancilla measurements in
+     that block do not touch the data, and in the last round the block measures
+     the data, so this captures exactly the error that gets measured.
+   - **Effective weight:** a data error's effect on later detectors and observables
+     is linear, so it is the XOR of the effects of its single-qubit X and Z parts.
+     Those are simulated once per checkpoint, then data errors are enumerated by
+     increasing weight until each fault's effect is matched (capped at 2,000,000
+     candidates per checkpoint).
+   - **Short logical errors** are found exhaustively, for up to 4 faults. If the
+     declared distance is more than 5, check (b) says so in a note.
+4. **Warnings** are grouped by source location. Faults inside an inlined gate are
+   grouped by the gate-body statement, so a gate called every round gives one
+   warning, at its first call site, naming the body line and all call sites.
+
+### Distance and its cross-check
+
+- **Stim's search.** The distance comes from Stim's
+  `search_for_undetectable_logical_errors`, with
+  `dont_explore_detection_event_sets_with_size_above=8`,
+  `dont_explore_edges_with_degree_above=8` and no
+  `dont_explore_edges_increasing_symptom_degree`.
+- **Why a cross-check.** Stim documents this search as a heuristic. So for circuits
+  of at most 30 qubits, ftqasm also runs its own exhaustive search over the error
+  mechanisms:
+  - It goes breadth-first in the number of faults (1, 2, 3, 4).
+  - Each mechanism is a pair of bitmasks (detectors, observables). A set of
+    mechanisms is a logical error when the detector masks XOR to 0 and the
+    observable masks do not.
+  - Sets of 2 to 4 are found by matching on detector masks (meet in the middle),
+    so the cost is about N² for N mechanisms.
+- **Disagreement fails loudly.** The two must agree: equal when the exhaustive
+  search finds an error of up to 4 faults, and Stim's above 4 (or none) when it
+  does not. Any disagreement raises an error ("distance cross-check failed"). It
+  never silently picks one.
+
+| Example | Distance | Exhaustive check |
+|---|---|---|
+| `rep_code_d3.qasm` | 3 | 3 |
+| `rep_code_d5.qasm` | 5 | none up to 4 |
+| `surface_d3.qasm` | 3 | 3 |
+| `bad_hook_order.qasm` | 2 | 2 |
+
+These numbers come from `ftqasm check --ft examples/<file>`, and
+`tests/test_ft_check.py` asserts them.
+
+### Output
+
+`ftqasm check --ft file.qasm` prints one warning per dangerous fault location, as
+`file:line:col: warning: ...` on stderr, and the distance on stdout. For example,
+one of `bad_hook_order.qasm`'s warnings and its distance line (wrapped here):
+
+```
+bad_hook_order.qasm:69:1: warning: one fault after this cx (I⊗Y or I⊗Z or X⊗Y, ...)
+  flips 2 data qubits (weight 2 > 1); hook error? (inside gate 'extract', line 53,
+  col 5; called at lines 69 and 84)
+distance: 2 (expected 3)
+```
+
+It exits with 1 if there is a warning, or if the distance is below the declared
+code distance.
+
+### The bad-order example
+
+`bad_hook_order.qasm` uses the CNOT order that Tomita & Svore (2014, Sec. III.2)
+report as failing: the standard order of their Fig. 2 for both stabilizer types.
+- **Why X basis:** a Z-ancilla hook lands on two horizontally aligned data qubits,
+  parallel to the logical Z chain. That flips the logical X observable, so the
+  example is an X-basis memory.
+- **The comparison:** a test applies the paper's fix to this file (swapping the Z
+  CNOT steps 2 and 3, so nothing else changes) and checks that the distance
+  returns to 3 with no warnings.

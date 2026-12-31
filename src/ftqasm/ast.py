@@ -181,6 +181,20 @@ class ExpectFt(Node):
     pass
 
 
+@dataclass(frozen=True)
+class DataQubits(Node):
+    """`#pragma data_qubits d[0], d[2]`, or `#pragma data_qubits d` for a register."""
+
+    qubits: tuple[Ref, ...]
+
+
+@dataclass(frozen=True)
+class CodeDistance(Node):
+    """`#pragma code_distance 3`: the distance the code is meant to have."""
+
+    distance: int
+
+
 Expect = (
     ExpectDeterministic
     | ExpectQubits
@@ -189,7 +203,7 @@ Expect = (
     | ExpectDistance
     | ExpectFt
 )
-Pragma = Detector | Observable | Expect
+Pragma = Detector | Observable | DataQubits | CodeDistance | Expect
 Statement = (
     Include
     | QubitDecl

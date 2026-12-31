@@ -14,6 +14,7 @@ import stim
 from ftqasm import ast, ir
 from ftqasm.backends.stim_backend import StimTargetError, to_stim
 from ftqasm.detectors import InferenceError, ensure_detectors
+from ftqasm.ft_check import FtCheckError, check_ft, circuit_distance, fault_circuit
 from ftqasm.lexer import LexError
 from ftqasm.lower import lower
 from ftqasm.noise import Depolarizing
@@ -107,8 +108,17 @@ def _run(expect: ast.Expect, name: str, path: Path, circuit: ir.Circuit) -> Outc
             reason = _with_detectors(
                 circuit, lambda c: check_equivalent(c, path.parent / other)
             )
-        case ast.ExpectDistance() | ast.ExpectFt():
-            return Outcome(name, expect.line, text, SKIP, "needs Phase 8")
+        case ast.ExpectDistance(distance=distance):
+            reason = _with_detectors(circuit, lambda c: check_distance(c, distance))
+        case ast.ExpectFt():
+            try:
+                circuit, _ = ensure_detectors(circuit)
+            except InferenceError as err:
+                return Outcome(
+                    name, expect.line, text, FAIL, f"cannot infer detectors: {err}"
+                )
+            status, reason = check_fault_tolerance(circuit)
+            return Outcome(name, expect.line, text, status, reason)
     status = PASS if reason is None else FAIL
     return Outcome(name, expect.line, text, status, reason or "")
 
@@ -193,6 +203,33 @@ def check_gateset(circuit: ir.Circuit, gates: tuple[str, ...]) -> str | None:
         return None
     used = [f"{name} (line {line})" for name, line in first_use.items()]
     return "uses gates outside the set: " + _listing(used)
+
+
+def check_distance(circuit: ir.Circuit, expected: int) -> str | None:
+    """The circuit-level distance is exactly `expected`."""
+    noisy = fault_circuit(circuit)
+    if noisy.num_observables == 0:
+        return "the circuit has no #pragma observable, so its distance is undefined"
+    try:
+        value = circuit_distance(circuit, noisy).value
+    except FtCheckError as err:
+        return str(err)
+    if value is None:
+        return "no undetectable logical error was found within the search limits"
+    return None if value == expected else f"the circuit-level distance is {value}"
+
+
+def check_fault_tolerance(circuit: ir.Circuit) -> tuple[str, str]:
+    """No dangerous single fault. PASS notes say which checks were skipped."""
+    try:
+        report = check_ft(circuit)
+    except FtCheckError as err:
+        return FAIL, str(err)
+    if report.warnings:
+        found = [f"line {w.origin.line}: {w.message}" for w in report.warnings]
+        return FAIL, _listing(found)
+    skipped = [n for n in report.notes if n.startswith("check (b)")]
+    return PASS, "; ".join(skipped)
 
 
 def check_equivalent(circuit: ir.Circuit, other_path: Path) -> str | None:

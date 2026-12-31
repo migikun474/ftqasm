@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 authors = [{ name = "Amirishetty Sai Vignesh" }]
 dependencies = [
     "ply>=3.11",
-    "stim>=1.13",
+    "stim>=1.15",  # tagged noise instructions (used by the fault-tolerance check)
     "numpy>=1.26",
 ]
 

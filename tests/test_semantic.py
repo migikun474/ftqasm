@@ -363,3 +363,41 @@ def test_evaluate_keeps_integers() -> None:
     value = evaluate(expr("2 * r - 1"), {"r": 3})
     assert value == 5 and isinstance(value, int)
     assert isinstance(fold(expr("2"), {}), float)
+
+
+# --- fault-tolerance pragmas (Phase 8) -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "#pragma data_qubits q[0], q[2], one\n#pragma code_distance 3",
+        "#pragma data_qubits q",
+        "for int r in [0:2] {\n  #pragma code_distance 3\n}",
+    ],
+)
+def test_valid_ft_pragmas(src: str) -> None:
+    assert errors(src) == []
+
+
+@pytest.mark.parametrize(
+    ("src", "line", "col", "message"),
+    [
+        (
+            "#pragma data_qubits q[3]",
+            2,
+            21,
+            "index 3 is out of range for 'q', which has 3 qubits",
+        ),
+        ("#pragma data_qubits c", 2, 21, "'c' is a bit register, not a qubit"),
+        ("#pragma data_qubits zz", 2, 21, "undeclared name 'zz'"),
+        (
+            "#pragma code_distance 3\n#pragma code_distance 5",
+            3,
+            1,
+            "the code distance is already declared at line 2",
+        ),
+    ],
+)
+def test_bad_ft_pragmas(src: str, line: int, col: int, message: str) -> None:
+    assert errors(src) == [(line, col, message)]

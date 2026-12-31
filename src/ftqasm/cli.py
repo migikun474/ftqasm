@@ -8,6 +8,7 @@ from ftqasm.ast import format_ast
 from ftqasm.backends.qasm3_backend import to_qasm3
 from ftqasm.backends.stim_backend import StimTargetError, to_stim
 from ftqasm.detectors import InferenceError, ensure_detectors
+from ftqasm.ft_check import FtCheckError, FtReport, check_ft
 from ftqasm.ir import format_circuit
 from ftqasm.lexer import LexError
 from ftqasm.lower import lower
@@ -37,6 +38,11 @@ def build_parser() -> argparse.ArgumentParser:
     for name, help_text in SUBCOMMANDS.items():
         sub = subparsers.add_parser(name, help=help_text)
         sub.add_argument("path", help="a .qasm file (or a directory, for 'test')")
+    subparsers.choices["check"].add_argument(
+        "--ft",
+        action="store_true",
+        help="also check fault tolerance and compute the circuit-level distance",
+    )
     compile_parser = subparsers.choices["compile"]
     compile_parser.add_argument(
         "--target", choices=TARGETS, required=True, help="output format"
@@ -69,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "parse":
         return run_parse(args.path)
     if args.command == "check":
-        return run_check(args.path)
+        return run_check(args.path, args.ft)
     return run_test(args.path)
 
 
@@ -81,12 +87,48 @@ def run_parse(path: str) -> int:
     return 0
 
 
-def run_check(path: str) -> int:
+def run_check(path: str, ft: bool = False) -> int:
     result = read_and_parse(path)
-    if result is None or analyze_and_report(path, result) is None:
+    if result is None:
         return ERROR_EXIT_CODE
-    print(f"{path}: no errors")
-    return 0
+    analysis = analyze_and_report(path, result)
+    if analysis is None:
+        return ERROR_EXIT_CODE
+    if not ft:
+        print(f"{path}: no errors")
+        return 0
+    try:
+        circuit, inferred = ensure_detectors(lower(result.program, analysis))
+        report = check_ft(circuit)
+    except (InferenceError, FtCheckError) as err:
+        print(f"{path}: error: cannot check fault tolerance: {err}", file=sys.stderr)
+        return ERROR_EXIT_CODE
+    if inferred:
+        print(f"{path}: note: inferred {inferred} detectors", file=sys.stderr)
+    return print_ft_report(path, report, circuit.code_distance)
+
+
+def print_ft_report(path: str, report: FtReport, expected: int | None) -> int:
+    """Print the warnings, notes and distance; 1 if a problem was found."""
+    for w in report.warnings:
+        print(
+            f"{path}:{w.origin.line}:{w.origin.col}: warning: {w.message}",
+            file=sys.stderr,
+        )
+    for note in report.notes:
+        print(f"{path}: note: {note}", file=sys.stderr)
+    too_short = False
+    if report.distance is not None:
+        value = report.distance.value
+        if value is None:
+            print("distance: no undetectable logical error found within the limits")
+        else:
+            too_short = expected is not None and value < expected
+            shown = f" (expected {expected})" if expected not in (None, value) else ""
+            print(f"distance: {value}{shown}")
+    if not report.warnings:
+        print(f"{path}: no dangerous single faults")
+    return ERROR_EXIT_CODE if report.warnings or too_short else 0
 
 
 def run_compile(path: str, target: str, noise: NoiseModel) -> int:

@@ -88,6 +88,9 @@ class Circuit:
     qubits: tuple[str, ...]  # qubits[i] is the source name of qubit i, e.g. "d[0]"
     bit_registers: tuple[tuple[str, int | None], ...] = field(default=())
     num_measurements: int = 0
+    # From `#pragma data_qubits` and `#pragma code_distance`; None if not declared.
+    data_qubits: tuple[int, ...] | None = None
+    code_distance: int | None = None
 
 
 # --- text form -------------------------------------------------------------------

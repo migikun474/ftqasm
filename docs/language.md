@@ -98,9 +98,12 @@ appear anywhere a statement can, except inside a gate body.
 ```ebnf
 pragma      = "detector" bit_ref { bit_ref }
             | "observable" INT bit_ref { bit_ref }
+            | "data_qubits" qubit_ref { qubit_ref }
+            | "code_distance" INT
             | "expect" expectation ;
 
 bit_ref     = IDENT "[" INT "]" [ "@" IDENT [ "-" INT ] ] ;   (* no spaces inside *)
+qubit_ref   = IDENT [ "[" INT "]" ] ;            (* no index: the whole register *)
 
 expectation = "deterministic"
             | "qubits" INT
@@ -110,9 +113,12 @@ expectation = "deterministic"
             | "ft" ;
 ```
 
-- A pragma whose first word is not `detector`, `observable` or `expect` is ignored,
-  with a warning. `data_qubits` and `code_distance` arrive in Phase 8; until then
-  they are ignored in the same way.
+- A pragma whose first word is not `detector`, `observable`, `data_qubits`,
+  `code_distance` or `expect` is ignored, with a warning.
+- `data_qubits` and `code_distance` (Phase 8) tell the fault-tolerance check which
+  qubits hold the code and what distance it should have. `data_qubits` may be
+  repeated, and the lists are combined. `code_distance` must be at least 1 and may
+  be declared only once.
 - A malformed `detector`, `observable` or `expect` pragma is an error, not a
   warning. A typo in a test assertion should fail loudly, not be skipped.
 - A file with measurements but no `detector` pragmas gets its detectors inferred

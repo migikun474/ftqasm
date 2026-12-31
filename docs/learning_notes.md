@@ -295,3 +295,42 @@ rec 4+6+7, 5+7+8           last syndrome vs. final data parities
 ```
 
 That gives 8 detectors, exactly the hand-written ones.
+
+## Phase 8: Fault-tolerance check
+
+**What this phase does.** A circuit can be a perfectly good code on paper and still
+fail in practice, because the *circuit* that measures the stabilizers can spread a
+single fault onto several data qubits. `ftqasm check --ft` tries every possible
+single fault, sees what it does, and warns about the dangerous ones, at the source
+line. It also computes the *circuit-level distance*: the fewest faults that cause
+an undetected logical error.
+
+**The one idea to explain in an interview: hook errors, and why CNOT order
+matters.** An X-stabilizer ancilla does four CNOTs, one to each data qubit. If the
+ancilla picks up an error after two of them, the remaining two CNOTs copy it onto
+two data qubits. That is a *hook error*: one fault, two data errors. Every surface
+code has hooks. The CNOT order decides their *direction*. If the two qubits lie
+along the logical operator, one more error completes a logical chain of 3, so the
+distance drops from 3 to 2. If they lie across it, the code can still correct it.
+Tomita & Svore (2014) fix this by using different orders for X and Z stabilizers.
+
+**A tiny worked example.** In `bad_hook_order.qasm`, Z ancilla z0 does its CNOTs
+in the order d2, d1, d5, d4. A Z error on z0 after the second CNOT travels back
+through the last two:
+
+```
+cx d5, z0;   // Z on the target z0 spreads to the control: Z on d5
+cx d4, z0;   //                                            Z on d4
+```
+
+The leftover error is Z4 Z5, two neighbours in the middle row. Z3 Z4 Z5 is a
+logical Z, so one more Z on d3 completes it. The checker reports:
+
+```
+warning: one fault after this cx (I⊗Z ...) flips 2 data qubits
+(weight 2 > 1); hook error? (inside gate 'extract', line 53, col 5; ...)
+distance: 2 (expected 3)
+```
+
+In `surface_d3.qasm`, the Z order d2, d5, d1, d4 makes the hook Z1 Z4 instead: a
+vertical pair, across the logical. So the distance stays 3 and there are no warnings.

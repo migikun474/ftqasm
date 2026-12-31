@@ -221,3 +221,19 @@ def test_format_circuit_shows_inlining_path() -> None:
         "rz(3.14159265359) 1                  @9:1 > outer@6:3 > inner@3:3",
         "cx 0, 1                              @9:1 > outer@7:3",
     ]
+
+
+# --- fault-tolerance pragmas (Phase 8) -------------------------------------------
+
+
+def test_data_qubits_and_code_distance() -> None:
+    src = "qubit[3] d; qubit a; qubit[2] b;\n#pragma data_qubits d[2], b\n"
+    src += "#pragma data_qubits d[0] a\n#pragma code_distance 3\n"
+    circuit = compile_ir(src)
+    assert circuit.data_qubits == (0, 2, 3, 4, 5)  # sorted, without repeats
+    assert circuit.code_distance == 3
+
+
+def test_ft_pragmas_default_to_none() -> None:
+    circuit = compile_ir("qubit q;\nh q;")
+    assert (circuit.data_qubits, circuit.code_distance) == (None, None)
