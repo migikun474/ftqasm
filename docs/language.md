@@ -5,8 +5,8 @@ reference for what the lexer and parser accept (Phases 1 and 2). Rules that need
 than syntax, such as "a gate body only sees its own arguments", are checked in
 Phase 3 and are listed at the end.
 
-**Status: draft, waiting for the owner's review.** The open questions are in the last
-section.
+**Status: approved by the owner on 2026-12-31.** The decisions made in review are in
+the last section.
 
 ## Lexical rules
 
@@ -154,6 +154,10 @@ Rules:
   loops, any enclosing loop's variable may be used.
 - An iteration is named by the value its loop variable takes. So in
   `for int r in [1:2]`, the first iteration is `r = 1`.
+- **The code just before a loop counts as iteration `start - 1`.** So in a loop's
+  first iteration, `c[i]@r-1` means the last measurement of `c[i]` made before the
+  loop began. A reference further back than that (`@r-2` in the first iteration) is
+  an error.
 - It is an error if the named measurement does not exist: the bit was never measured,
   or was not measured in the named iteration.
 - `@` used outside a loop, or naming a variable that is not an enclosing loop's, is
@@ -170,34 +174,22 @@ for int r in [0:2] {
 
 The loop makes record entries 0, 1 and 2, one per iteration. In iteration `r = 2`,
 the detector is `{record 2, record 1}`. In iteration `r = 1`, it is
-`{record 1, record 0}`. In iteration `r = 0`, `s[0]@r-1` names iteration `-1`. What
-happens then is open question 1 below.
+`{record 1, record 0}`. In iteration `r = 0`, `s[0]@r-1` names iteration `-1`, which
+is the code before the loop. That code measures nothing here, so this is an error.
 
-## Open questions for the owner
+`examples/rep_code_d3.qasm` avoids the error by writing round 0 before a
+`for int r in [1:2]` loop. In iteration `r = 1`, `s[0]@r-1` is then round 0's
+measurement.
 
-1. **What does `@r-1` mean in a loop's first iteration?** The plan says that a
-   reference to an iteration before the first is an error. Under that rule, a
-   repetition-code loop cannot hold the detector that compares round 1 with round 0.
-   This holds whether round 0 is written inside the loop (`@r-1` points before the
-   first iteration) or outside it (the code before the loop is not an iteration).
-   `examples/rep_code_d3.qasm` is written the second way, so it would fail Phase 3.
-   The options:
-   - **(A) Keep the plan's rule.** Loops with round-to-round detectors must be
-     written out by hand without a loop, or the first two rounds are written out
-     before the loop.
-   - **(B) Recommended: the code just before the loop counts as iteration
-     `start - 1`.** Then `s[0]@r-1` in the first iteration means the last measurement
-     of `s[0]` before the loop began. It is an error only if there was none.
-     `rep_code_d3.qasm` works as written. The rule is still exact, because the
-     reference still names one record entry.
-   - **(C) Optional references**, e.g. `s[0]@r-1?`, which are dropped when they point
-     before the first iteration. Then all rounds can sit in one loop, and the first
-     round's detector becomes just `s[0]@r`. This adds syntax, and a detector can
-     silently change size, which is harder to check.
-2. **Separators in pragmas.** The draft accepts both spaces and commas between bit
-   references. Should it allow only one of them? The plan writes
-   `#pragma data_qubits q[0], q[2], ...` with commas, and the examples use spaces.
-3. **Unknown `expect` assertions are errors** in this draft, while unknown pragmas are
-   warnings, as the plan says. Is that acceptable?
-4. **`if` with `== 1` only.** Any other value is a syntax error. Should `== 0` be
-   accepted now, for Phase 5 to reject, or left out of version 1 entirely?
+## Decisions made in review (2026-12-31)
+
+1. **`@r-1` in a loop's first iteration** refers to the last measurement before the
+   loop, as described above. This replaces the plan's original rule, under which any
+   reference before the first iteration was an error. That rule made a looped
+   repetition code impossible to write. The other options considered were keeping
+   the strict rule, or adding optional references (`@r-1?`) that are dropped in the
+   first iteration. The second was rejected because a detector could silently
+   change size.
+2. **Pragma separators:** spaces, commas, or both.
+3. **An unknown `expect` assertion is an error.** Unknown pragma names stay warnings.
+4. **`if` conditions** accept only `== 1`, or no comparison at all.

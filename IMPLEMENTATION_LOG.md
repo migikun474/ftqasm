@@ -4,7 +4,7 @@
 |---|---|
 | 0. Scaffold | Complete |
 | 1. Lexer | Complete |
-| 2. Parser and AST | Built; waiting for owner review of `docs/language.md` |
+| 2. Parser and AST | Complete |
 | 3. Semantic analysis | Not started |
 | 4. Lowering to IR | Not started |
 | 5. Back ends and noise models | Not started |
@@ -70,7 +70,7 @@ raises `LexError(line, col, char)`. Added the first two examples, `bell.qasm` an
 Tests cover a token stream for each example, line and column after a multi-line
 comment, illegal characters, unterminated comments, `1.5e-3`, and `pi`.
 
-## Phase 2: Parser and AST — 2026-12-31 (waiting for review)
+## Phase 2: Parser and AST — 2026-12-31
 
 **Built:**
 - `src/ftqasm/ast.py`: frozen dataclasses for every construct. Each node has `line`
@@ -119,5 +119,11 @@ exist (it is `ply.lex.LexToken`). Python 3.14 evaluates annotations lazily, so t
 only failed on 3.11. `tests/test_annotations.py` now resolves every type hint in the
 package, which fails on any Python version. The test was checked to fail before the fix.
 
-**Open:** the owner's review of `docs/language.md`, including how `@r-1` behaves in
-a loop's first iteration. Phase 2 is not Complete until then.
+**Review:** the owner approved `docs/language.md` on 2026-12-31 with these decisions:
+- `@r-1` in a loop's first iteration means the last measurement before the loop
+  (the code before the loop counts as iteration `start - 1`). The plan's Overview was
+  updated to match. `rep_code_d3.qasm` is valid under this rule. Phase 3 implements
+  the check.
+- Pragma separators: spaces or commas.
+- An unknown `expect` assertion is an error.
+- `if` accepts only `== 1`.

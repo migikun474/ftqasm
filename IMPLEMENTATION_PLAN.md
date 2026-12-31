@@ -68,7 +68,7 @@ Resolution rules:
 
 - Each loop iteration measures into the same classical bits. The compiler keeps a measurement record: a single numbered list of every measurement, in the order they happen.
 - A reference resolves to that bit's entry in the record for the given iteration.
-- A reference to an iteration before the first is a semantic error.
+- The code just before a loop counts as iteration `start - 1`, so `c[i]@r-1` in the first iteration means the last measurement of `c[i]` before the loop. A reference further back, or to a measurement that does not exist, is a semantic error. (Changed from the original strict rule, with the owner's approval in Phase 2; see `docs/language.md`.)
 - Write this design up in `docs/language.md` in Phase 2 and get the owner's OK before building on it. Of all the choices in this plan, it is the one most worth reviewing.
 
 ### Repository layout (target)
