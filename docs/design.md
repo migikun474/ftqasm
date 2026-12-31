@@ -207,3 +207,64 @@ For example, `rep_code_d3.qasm` (loop and custom gate) and
 `rep_code_d3_unrolled.qasm` (written out by hand, with six syndrome bits instead of
 two) pass. A version with one CNOT's control and target swapped is still
 deterministic, but fails equivalence.
+
+## Detector inference (`detectors.py`)
+
+When a file measures something but has no `#pragma detector` lines, ftqasm infers
+its detectors.
+
+1. **Sample.** The noiseless Stim circuit (no detectors yet) is sampled
+   S = m + 64 times, where m is the number of measurements and the seed is 0. Each
+   shot is XORed with Stim's reference sample, so every deterministic parity reads 0.
+2. **Null space.** A set of measurements is a candidate detector exactly when its
+   parity is 0 in every shot, i.e. it lies in the null space of the S × m matrix
+   over GF(2). The dimension of that space is m minus the matrix's rank.
+   **Chance of a false parity:** a parity that is really random survives all S shots
+   only if the sampled matrix has lower rank than the true random part. That has
+   probability at most about 2^-(S - m) = 2^-64.
+3. **Observables first.** Without noise, a memory experiment's logical value is
+   also deterministic, so the declared observables lie in the null space too. They
+   are added to the basis before any candidate. This way no inferred detector is
+   an observable in disguise, which would let a "detector" see logical errors. The
+   number of detectors to find is the null-space dimension minus the dimension the
+   observables cover.
+4. **Local candidates,** tried in this order; each is kept if it is in the null
+   space and independent of everything kept so far:
+   - **Time-like:** each ancilla's first measurement on its own (valid when the
+     ancilla starts in a known state), and every two consecutive measurements of
+     the same qubit.
+   - **Boundary:** each ancilla's last measurement, together with the final
+     measurements of the qubits it interacted with (through two-qubit gates) since
+     its previous reset or measurement.
+
+   A qubit is an **ancilla** if it is measured more than once, or if a qubit it
+   interacted with is measured after it. All other measured qubits are data qubits,
+   and their final measurements are never candidates on their own.
+5. **Incomplete.** If the candidates cannot reach the needed dimension, inference
+   stops with an error. The error lists each missing parity by its record indices
+   and source lines, and suggests `#pragma detector` or, if it is a logical value,
+   `#pragma observable`. No non-local vector is ever added to fill the gap.
+6. **Output.** Each detector becomes an IR `Detector`, placed right after the last
+   measurement it uses and given that measurement's source position. Detectors are
+   ordered by their last record.
+
+**Where it runs.**
+- `ftqasm compile --target stim` and `--target ir` infer and print a note to
+  stderr.
+- `--target qasm3` does not infer, since hardware ignores detectors, so a
+  non-Clifford program still compiles for hardware.
+- In `ftqasm test`, the `deterministic` and `equivalent` assertions infer as
+  needed; `qubits` and `gateset` do not need detectors.
+
+**Results on the examples.** With their `#pragma detector` lines removed:
+- `rep_code_d3.qasm` gets exactly its hand-written detectors.
+- `rep_code_d5.qasm`, `surface_d3.qasm` and the others get detector sets that span
+  the same GF(2) space as the hand-written ones. For `surface_d3.qasm` that is 24
+  detectors: 4 first-round Z checks, 16 round-to-round comparisons and 4 boundary
+  checks.
+- Every inferred circuit passes `expect deterministic`.
+
+**Known gap.** A circuit with no ancilla-style structure has no local candidates.
+For example, a GHZ state measured once per qubit has deterministic pairwise
+parities, but none of them are candidates, so it is reported as missing rather
+than guessed.

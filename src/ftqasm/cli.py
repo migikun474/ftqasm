@@ -7,6 +7,7 @@ from pathlib import Path
 from ftqasm.ast import format_ast
 from ftqasm.backends.qasm3_backend import to_qasm3
 from ftqasm.backends.stim_backend import StimTargetError, to_stim
+from ftqasm.detectors import InferenceError, ensure_detectors
 from ftqasm.ir import format_circuit
 from ftqasm.lexer import LexError
 from ftqasm.lower import lower
@@ -96,6 +97,19 @@ def run_compile(path: str, target: str, noise: NoiseModel) -> int:
     if analysis is None:
         return ERROR_EXIT_CODE
     circuit = lower(result.program, analysis)
+    if target != "qasm3":
+        # Hardware output does not use detectors, so only the other targets infer.
+        try:
+            circuit, inferred = ensure_detectors(circuit)
+        except InferenceError as err:
+            print(f"{path}: error: cannot infer detectors: {err}", file=sys.stderr)
+            return ERROR_EXIT_CODE
+        if inferred:
+            print(
+                f"{path}: note: no #pragma detector lines; inferred {inferred} "
+                "detectors",
+                file=sys.stderr,
+            )
     if target == "ir":
         print(format_circuit(circuit))
     elif target == "qasm3":

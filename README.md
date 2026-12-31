@@ -21,7 +21,8 @@ The minimum viable product (Phases 0–5) is complete:
 - flat OpenQASM 3 output for hardware.
 
 Phase 6 adds `ftqasm test`, which runs the `#pragma expect` assertions written inside
-circuit files (see [docs/design.md](docs/design.md)).
+circuit files. Phase 7 infers detectors for circuits that declare none. Both are
+described in [docs/design.md](docs/design.md).
 
 See [IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md) for progress.
 

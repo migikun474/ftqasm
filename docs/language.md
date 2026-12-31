@@ -115,6 +115,9 @@ expectation = "deterministic"
   they are ignored in the same way.
 - A malformed `detector`, `observable` or `expect` pragma is an error, not a
   warning. A typo in a test assertion should fail loudly, not be skipped.
+- A file with measurements but no `detector` pragmas gets its detectors inferred
+  (Phase 7; see `design.md`). Logical observables are never inferred, so declare
+  them with `observable`.
 
 ### Example
 

@@ -260,3 +260,38 @@ error D0 D1 has probability 0.00153227 here, 0.0025292 there)
 ```
 
 This is why the `deterministic` test alone is not enough.
+
+## Phase 7: Detector inference
+
+**What this phase does.** Writing detectors by hand is tedious and easy to get wrong,
+especially for a surface code with 24 of them. Now, if a file has no
+`#pragma detector` lines, ftqasm finds the detectors itself, by simulation plus a
+little linear algebra.
+
+**The one idea to explain in an interview: detectors are a null space over GF(2).**
+Run the noiseless circuit many times and write each run's measurement results as a
+row of 0s and 1s (after XORing with one reference run). A set of measurements is a
+valid detector exactly when its XOR is 0 in every row. In matrix terms, the vector
+v marking the set satisfies M v = 0 (mod 2). So the detectors are the null space of
+M over GF(2), and Gaussian elimination with XOR finds it. Any basis of that space
+works mathematically, but decoders want *local* detectors: a syndrome compared with
+the same syndrome one round earlier. So we try local candidates first and keep the
+ones that are valid and new.
+
+The subtle part is that, without noise, the logical value of a memory experiment
+is also always 0, so it sits in the same null space. A detector must never include
+it, or the "detector" would see logical errors, which by definition nothing should
+see. So the declared observables go into the basis first.
+
+**A tiny worked example** (distance-3 repetition code, 3 rounds). The 9 measurements
+are syn[0], syn[1] in each of 3 rounds (rec 0–5), then m[0..2] (rec 6–8). The null
+space has dimension 9. The observable m[0] = rec 6 takes one dimension. The
+candidates, in order:
+
+```
+rec 0, rec 1               first syndromes (data start in |0>)
+rec 0+2, 1+3, 2+4, 3+5     same ancilla, consecutive rounds
+rec 4+6+7, 5+7+8           last syndrome vs. final data parities
+```
+
+That gives 8 detectors, exactly the hand-written ones.
