@@ -408,3 +408,48 @@ report as failing: the standard order of their Fig. 2 for both stabilizer types.
 - **The comparison:** a test applies the paper's fix to this file (swapping the Z
   CNOT steps 2 and 3, so nothing else changes) and checks that the distance
   returns to 3 with no warnings.
+
+## Hardware mapping (`mapping.py`, `--device`)
+
+**Coupling maps** are lists of undirected edges between physical qubits. Gate
+direction is not treated as a constraint: Qiskit's routing gets a symmetric map.
+- `grid`: the smallest n × n square grid with at least as many qubits as the
+  circuit; qubit r·n + c sits at row r, column c.
+- `grid:<n>`: an n × n grid.
+- `fake_<name>`, e.g. `fake_sherbrooke` or `fake_torino`: the full coupling map of
+  that fake IBM device from `qiskit-ibm-runtime`. Current IBM devices are heavy-hex
+  lattices, where no qubit has more than three neighbours.
+
+**Routing with Qiskit (the baseline).** `route_with_qiskit` works in three steps:
+1. It sends the circuit through ftqasm's OpenQASM 3 back end into Qiskit
+   (`qiskit.qasm3.loads`).
+2. It routes it with `transpile(coupling_map=..., optimization_level=1,
+   seed_transpiler=7)`, without basis translation, so the gates stay in ftqasm's
+   gate set and SWAPs appear as `swap`.
+3. It converts the result back into ftqasm IR.
+
+Reading back needs three pieces of bookkeeping:
+- **Records.** Qiskit keeps each measurement's target bit and the order of writes
+  to any one bit, but may reorder measurements on independent qubits. The j-th
+  measurement into bit b is therefore matched with the original j-th one. Detectors
+  and observables are re-attached through that match and appended at the end of
+  the circuit, in their original order, so detector k is still detector k.
+- **Source positions.** Routing keeps the order of operations on each original
+  qubit and only adds SWAPs. Following the SWAPs from Qiskit's initial layout, each
+  routed operation is matched with the original one it came from, and gets its
+  source position. An inserted SWAP gets the position of the next operation on its
+  qubits. Anything that cannot be matched gets 0:0; on the examples, everything
+  matches.
+- **Qubits.** The routed circuit uses only the physical qubits it touches, named
+  `$p` after the physical qubit.
+
+**Check (b) after routing** is not run yet. SWAPs move the data qubits from one
+physical qubit to another, while `#pragma data_qubits` names fixed qubits. Check (a)
+and the distance need no notion of data qubits, so they run as usual.
+
+**CLI.**
+- `ftqasm compile --device D` routes before emitting.
+- `ftqasm check --ft --device D` routes, then runs the check.
+
+Both print a note with the SWAP count and depth. Qiskit is an optional dependency:
+`pip install -e ".[mapping]"`.

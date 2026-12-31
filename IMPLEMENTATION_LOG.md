@@ -11,7 +11,7 @@
 | 6. Circuit test runner | Complete |
 | 7. Detector inference | Complete |
 | 8. Fault-tolerance check pass | Complete |
-| 9. Fault-tolerance-aware mapping | Not started |
+| 9. Fault-tolerance-aware mapping | In progress: steps 1–2 done, waiting for the owner (check-in) |
 | 10. IBM hardware experiment | Not started |
 
 ## Phase 0: Scaffold — 2026-12-31
@@ -529,3 +529,69 @@ runner tests, `docs/design.md`, `docs/language.md`, `IMPLEMENTATION_PLAN.md`,
 - The correct order gives no warnings. The bad order's warnings include `cx d1, z0`
   and `cx d3, z1`, the second CNOTs of z0 and z1, with the classic hook fault I⊗Z
   (a Z on the ancilla), at the right body lines and call sites.
+
+## Phase 9: Fault-tolerance-aware mapping — steps 1–2, 2027-01-01 (waiting for check-in)
+
+**Built:**
+- `src/ftqasm/mapping.py`:
+  - Coupling maps: `grid_edges`, `device_edges` (fake IBM devices from
+    `qiskit-ibm-runtime`), and `coupling_edges` for `grid`, `grid:<n>` and
+    `fake_<name>`.
+  - `route_with_qiskit`: the circuit goes through the OpenQASM 3 back end into
+    Qiskit, is routed with `transpile` (`optimization_level=1`,
+    `seed_transpiler=7`, no basis translation), and is read back into IR by
+    `from_qiskit`. Detectors and observables are re-attached through each
+    measurement's bit and occurrence, and every operation gets its source position
+    back.
+- `ft_check.logical_error_faults`: the faults of the shortest logical error Stim
+  finds.
+- `check_ft(..., skip_b=reason)`, for routed circuits.
+- `--device` on `ftqasm compile` and `ftqasm check --ft`.
+- `scripts/routing_baseline.py`: the step-2 table, quoted in a new `docs/report.md`.
+- A "Hardware mapping" section in `docs/design.md`, and a README update.
+
+**Files:** `src/ftqasm/mapping.py`, `src/ftqasm/ft_check.py`, `src/ftqasm/cli.py`,
+`scripts/routing_baseline.py`, `tests/test_mapping.py`, `pyproject.toml`,
+`docs/design.md`, `docs/report.md`, `README.md`.
+
+**Dependencies:** a new optional extra, `mapping`, with `qiskit`,
+`qiskit-qasm3-import` and `qiskit-ibm-runtime` (`dev` includes it).
+- `qiskit` provides `transpile`.
+- `qiskit-ibm-runtime` provides the fake heavy-hex devices the plan asks for
+  (Qiskit 1.0 moved them there), and Phase 10 needs it to run on hardware.
+- Qiskit is imported only inside `mapping.py`'s functions, so the rest of ftqasm
+  does not need it.
+- Tested with qiskit 2.6.3 and qiskit-ibm-runtime 0.53.0.
+
+**Decisions:**
+- **Undirected edges:** coupling maps treat gate direction as no constraint, so
+  routing only inserts SWAPs, never direction fixes.
+- **Full device maps:** the heavy-hex "patch" is the device's whole coupling map;
+  Qiskit's layout picks the region.
+- **No basis translation:** the routed circuit keeps ftqasm's gate set (CX, H and
+  SWAP), so the Phase 8 fault model applies unchanged. A SWAP is one 2-qubit fault
+  location, like any 2-qubit gate.
+- **Reading back from Qiskit:** the routed circuit is converted from Qiskit's
+  object, not re-parsed from Qiskit's OpenQASM 3 text. That text uses physical
+  qubits (`$0`) and has no detector information, so parsing it would need language
+  changes.
+- **Detector order:** after routing, detectors and observables sit at the end of
+  the circuit in their original order. Qiskit can reorder measurements on
+  independent qubits, so "after the last measurement" would renumber them.
+- **Check (b) on routed circuits** is skipped with a note, because data qubits move
+  under SWAPs.
+
+**Baseline result:** see `docs/report.md`.
+- The repetition codes need no SWAPs and keep distances 3 and 5.
+- `surface_d3` drops from distance 3 to 2 on the grid (20 SWAPs), FakeSherbrooke
+  (80) and FakeTorino (76). Every shortest logical error includes a SWAP fault.
+- So routing does break fault tolerance on these examples.
+
+**Verified:**
+- `ruff check .`, `ruff format --check .` and `pytest` (462 tests) pass.
+- `ftqasm test examples/` gives 25 passed.
+- Routed circuits are deterministic, keep every detector and observable (in
+  order), and keep the source position of every operation.
+
+**Open (check-in):** the plan's question before step 3: may the router reorder CNOTs
+within a syndrome round, or only insert SWAPs?
