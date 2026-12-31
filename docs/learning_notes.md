@@ -224,3 +224,39 @@ The SI1000 model is "superconducting inspired": measurement is the noisiest
 operation (5p) and single-qubit gates are the cleanest (p/10). Qubits also pick up
 noise while they wait during a measurement (2p), because measurement is slow on that
 hardware.
+
+## Phase 6: Circuit test runner
+
+**What this phase does.** Each circuit file can now carry its own tests as
+`#pragma expect` lines, and `ftqasm test examples/` runs them all, like `pytest` for
+circuits. A test can say the circuit is deterministic without noise, uses exactly 5
+qubits, uses only certain gates, or is equivalent to another file.
+
+**The one idea to explain in an interview: what "equivalent" can mean for a QEC
+circuit.** For a circuit with no measurements, equivalence is exact: two Clifford
+circuits are the same exactly when their stabilizer tableaux are equal, and Stim
+computes the tableau directly. Once there are measurements, resets and detectors,
+"same unitary" no longer applies. So we ask a practical question instead: do the two
+circuits have the same detectors, and does every possible fault produce the same
+detection events with the same probability? Stim's *detector error model* answers
+that. It lists every error mechanism as "these detectors and observables flip, with
+probability p". It is weaker than full equivalence, because it is tied to one noise
+model, but it is exactly what a decoder sees.
+
+**A tiny worked example.** In a one-round repetition code, the ancilla collects the
+parity of d[0] and d[1]:
+
+```qasm
+cx d[0], a;    // correct: copy d[0]'s parity onto the ancilla
+cx a, d[0];    // swapped: the ancilla is |0>, so this does nothing
+```
+
+Both versions are deterministic without noise: every detector is always 0. But under
+noise the swapped one behaves differently, and the runner says so:
+
+```
+expect equivalent other.qasm: FAIL (the detector error models differ ...:
+error D0 D1 has probability 0.00153227 here, 0.0025292 there)
+```
+
+This is why the `deterministic` test alone is not enough.

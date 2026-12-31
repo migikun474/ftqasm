@@ -20,6 +20,9 @@ The minimum viable product (Phases 0–5) is complete:
 - Stim output with `none`, `depolarizing` and `si1000` noise;
 - flat OpenQASM 3 output for hardware.
 
+Phase 6 adds `ftqasm test`, which runs the `#pragma expect` assertions written inside
+circuit files (see [docs/design.md](docs/design.md)).
+
 See [IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md) for progress.
 
 ## How to run
@@ -28,6 +31,7 @@ See [IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md) for progress.
 pip install -e ".[dev]"
 ftqasm check examples/rep_code_d3.qasm
 ftqasm compile examples/rep_code_d3.qasm --target stim --noise depolarizing:0.001
+ftqasm test examples/
 ```
 
 The `compile` command prints a Stim circuit. Its first lines:

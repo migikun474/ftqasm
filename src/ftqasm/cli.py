@@ -13,9 +13,9 @@ from ftqasm.lower import lower
 from ftqasm.noise import NoiseModel, NoiseSpecError, parse_noise
 from ftqasm.parser import ParseError, ParseResult, parse
 from ftqasm.semantic import Analysis, analyze
+from ftqasm.testing import FAIL, PASS, SKIP, qasm_files, run_file
 
 ERROR_EXIT_CODE = 1
-NOT_IMPLEMENTED_EXIT_CODE = 2
 
 SUBCOMMANDS: dict[str, str] = {
     "parse": "parse a file and pretty-print its AST",
@@ -69,8 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_parse(args.path)
     if args.command == "check":
         return run_check(args.path)
-    print(f"ftqasm {args.command}: not implemented yet", file=sys.stderr)
-    return NOT_IMPLEMENTED_EXIT_CODE
+    return run_test(args.path)
 
 
 def run_parse(path: str) -> int:
@@ -110,6 +109,19 @@ def run_compile(path: str, target: str, noise: NoiseModel) -> int:
                 print(f"{path}:{o.line}:{o.col}: error: {e.message}", file=sys.stderr)
             return ERROR_EXIT_CODE
     return 0
+
+
+def run_test(path: str) -> int:
+    files = qasm_files(Path(path))
+    if not files:
+        print(f"{path}: error: no .qasm files found", file=sys.stderr)
+        return ERROR_EXIT_CODE
+    outcomes = [outcome for f in files for outcome in run_file(f)]
+    for outcome in outcomes:
+        print(outcome.format())
+    counts = {s: sum(o.status == s for o in outcomes) for s in (PASS, FAIL, SKIP)}
+    print(f"{counts[PASS]} passed, {counts[FAIL]} failed, {counts[SKIP]} skipped")
+    return ERROR_EXIT_CODE if counts[FAIL] else 0
 
 
 def analyze_and_report(path: str, result: ParseResult) -> Analysis | None:

@@ -8,7 +8,7 @@
 | 3. Semantic analysis | Complete |
 | 4. Lowering to IR | Complete |
 | 5. Back ends and noise models | Complete (minimum viable product) |
-| 6. Circuit test runner | Not started |
+| 6. Circuit test runner | Complete |
 | 7. Detector inference | Not started |
 | 8. Fault-tolerance check pass | Not started |
 | 9. Fault-tolerance-aware mapping | Not started |
@@ -315,3 +315,52 @@ locally and in CI on Python 3.11 and 3.12.
   --noise depolarizing:0.001` runs.
 
 **The minimum viable product is complete** (plan, Phase 5).
+
+## Phase 6: Circuit test runner — 2026-12-31
+
+**Built:**
+- `src/ftqasm/testing.py`: `run_file(path) -> list[Outcome]`, which runs every
+  `#pragma expect` in a file (including inside loops), and `qasm_files(path)`.
+  - The assertions are `deterministic`, `qubits`, `gateset` and `equivalent`.
+    `distance` and `ft` report `SKIP (needs Phase 8)`.
+  - Every FAIL has a reason that names source lines where it can: "detector at line
+    40 fired in 498/1000", "uses gates outside the set: t (line 3)", "error D0 D1 has
+    probability 0.00153 here, 0.00253 there".
+- `ftqasm test PATH` prints one line per assertion and a summary, and exits with 1 on
+  any failure.
+- CI now runs `ftqasm test examples/`.
+- `expect` pragmas were added to every example. A new example,
+  `examples/rep_code_d3_unrolled.qasm`, writes the same circuit without the loop or
+  the custom gate; the two files assert `equivalent` to each other.
+- `docs/design.md`: a new section on the runner, the equivalence method and its
+  limitation.
+
+**Files:** `src/ftqasm/testing.py`, `src/ftqasm/cli.py`, `.github/workflows/ci.yml`,
+`examples/*.qasm`, `tests/test_testing.py`, `tests/test_lexer.py`,
+`tests/test_parser.py`, `tests/test_cli.py`, `docs/design.md`.
+
+**Decisions:**
+- `ftqasm test` takes a file or a directory. Directories are searched recursively,
+  in sorted order.
+- `qubits n` counts declared qubits (the flattened `qubit[N]`), not only the qubits
+  that are used.
+- `gateset` checks gates only; measure, reset and barrier are always allowed. Naming
+  a non-built-in gate in the list is a FAIL, since it could never match.
+- `deterministic` samples with a fixed seed (0), so runs are reproducible.
+- Before the error models are compared with `approx_equals`, they are put in a
+  canonical form (mechanisms sorted and combined). Otherwise two equivalent circuits
+  could fail only because Stim lists their mechanisms in a different order. The plan
+  asked for `approx_equals` with atol 1e-9, and that is still the final comparison.
+- `equivalent` needs equal qubit counts when it compares tableaux, but not when it
+  compares error models.
+- A file that fails to load is reported as one FAIL, at line 0, with the error.
+
+**Verified:**
+- `ruff check .`, `ruff format --check .` and `pytest` (346 tests) pass.
+- `ftqasm test examples/` gives 9 passed, 0 failed, 2 skipped.
+- Each implemented assertion has a pass test and a fail test.
+- `equivalent` passes for different but equivalent programs (H·H vs id,
+  CX vs H·CZ·H, SWAP vs three CXs, a loop with a custom gate vs inline code). It
+  fails when one CNOT has its control and target swapped, in both the tableau case
+  and the error-model case. In the error-model case, the swapped circuit still
+  passes `deterministic`.

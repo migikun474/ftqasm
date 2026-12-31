@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from ftqasm.cli import ERROR_EXIT_CODE, NOT_IMPLEMENTED_EXIT_CODE, main
+from ftqasm.cli import ERROR_EXIT_CODE, main
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 
@@ -14,11 +14,6 @@ def test_help_lists_all_subcommands(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     for name in ("parse", "check", "compile", "test"):
         assert name in out
-
-
-def test_test_subcommand_not_implemented(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["test", "examples/"]) == NOT_IMPLEMENTED_EXIT_CODE
-    assert "not implemented yet" in capsys.readouterr().err
 
 
 def test_parse_prints_ast(capsys: pytest.CaptureFixture[str]) -> None:
