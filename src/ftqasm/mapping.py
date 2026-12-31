@@ -113,7 +113,9 @@ def route_with_qiskit(
     layout = routed.layout.initial_index_layout() if routed.layout else None
     converted, physical = from_qiskit(routed, circuit, layout)
     swaps = sum(1 for i in routed.data if i.operation.name == "swap")
-    return Routed(converted, physical, swaps, routed.depth(), loaded.depth())
+    return Routed(
+        converted, physical, swaps, circuit_depth(converted), circuit_depth(circuit)
+    )
 
 
 def from_qiskit(
@@ -301,3 +303,417 @@ def _qiskit_name(op: ir.Operation) -> str:
         case ir.Barrier():
             return "barrier"
     return ""
+
+
+# --- depth -----------------------------------------------------------------------
+
+
+def circuit_depth(circuit: ir.Circuit) -> int:
+    """The number of time steps if every operation runs as early as it can.
+
+    An operation waits for the previous operation on each of its qubits. A
+    conditional gate also waits for the measurement it depends on, and a barrier
+    lines up its qubits. Used for both routers, so their depths compare fairly.
+    """
+    level: dict[int, int] = {}
+    measured_at: dict[int, int] = {}
+    depth = 0
+    for op in circuit.ops:
+        qubits = _op_qubits(op)
+        if isinstance(op, ir.Barrier):
+            top = max((level.get(q, 0) for q in qubits), default=0)
+            for q in qubits:
+                level[q] = top
+            continue
+        if not qubits:
+            continue
+        start = max(level.get(q, 0) for q in qubits)
+        if isinstance(op, ir.Gate) and op.condition is not None:
+            start = max(start, measured_at[op.condition])
+        for q in qubits:
+            level[q] = start + 1
+        if isinstance(op, ir.Measure):
+            measured_at[op.record_index] = start + 1
+        depth = max(depth, start + 1)
+    return depth
+
+
+# --- the fault-tolerance-preserving router (Phase 9, step 3) ---------------------
+
+# How many initial layouts the placement search scores in all, and how many of the
+# best ones of each family it then routes.
+MAX_LAYOUTS = 2000
+ROUTED_LAYOUTS = 20
+# How many upcoming two-qubit gates a SWAP choice looks at.
+LOOKAHEAD = 12
+
+
+class NoRoutingFound(MappingError):
+    pass
+
+
+def route_fault_tolerantly(
+    circuit: ir.Circuit,
+    edges: list[Edge],
+    max_layouts: int = MAX_LAYOUTS,
+    routed_layouts: int = ROUTED_LAYOUTS,
+    seed: int = SEED,
+) -> Routed:
+    """Route with SWAPs only, never lowering the circuit-level distance.
+
+    1. Placement: up to `max_layouts` initial layouts are generated and scored by
+       the SWAPs they would need at least (`_layouts`). Half may use any physical
+       qubit; the other half only the best-connected ones (on heavy-hex, the
+       degree-3 hubs), which leaves the qubits between them free to route through.
+    2. The `routed_layouts` best of each half are each routed by `_Router`, which
+       inserts SWAPs one at a time and keeps a SWAP only if the circuit, with that
+       SWAP and the rest still to route, has no undetectable logical error of
+       fewer faults than the original distance.
+    3. Of the routings that succeed, the one with the fewest SWAPs, then the
+       lowest depth, is returned. If none succeeds, NoRoutingFound is raised.
+    """
+    from ftqasm.ft_check import circuit_distance, fault_circuit
+
+    target = circuit_distance(circuit, fault_circuit(circuit)).value
+    if target is None:
+        raise MappingError(
+            "routing needs the circuit's distance: declare an observable"
+        )
+    graph = _Graph(edges, len(circuit.qubits))
+    hubs = graph.hubs()
+    layouts = [
+        *_layouts(circuit, graph, max_layouts // 2, seed, None)[:routed_layouts],
+        *_layouts(circuit, graph, max_layouts // 2, seed, hubs)[:routed_layouts],
+    ]
+    best: Routed | None = None
+    for layout in layouts:
+        ops = _Router(circuit, graph, layout, target).run()
+        if ops is None:
+            continue
+        routed = _compact(circuit, ops, circuit_depth(circuit))
+        if best is None or (routed.swaps, routed.depth) < (best.swaps, best.depth):
+            best = routed
+    if best is None:
+        raise NoRoutingFound(
+            "no fault-tolerance-preserving routing found within limits"
+        )
+    return best
+
+
+class _Graph:
+    """A coupling map with all shortest-path distances."""
+
+    def __init__(self, edges: list[Edge], needed: int) -> None:
+        size = 1 + max((q for e in edges for q in e), default=-1)
+        if size < needed:
+            raise MappingError(f"the device has {size} qubits, but {needed} are needed")
+        self.size = size
+        self.neighbours: list[list[int]] = [[] for _ in range(size)]
+        for a, b in undirected(edges):
+            self.neighbours[a].append(b)
+            self.neighbours[b].append(a)
+        self.dist = [self._bfs(p) for p in range(size)]
+
+    def hubs(self) -> set[int] | None:
+        """The physical qubits with the most neighbours, if not all have as many."""
+        top = max(len(n) for n in self.neighbours)
+        hubs = {p for p in range(self.size) if len(self.neighbours[p]) == top}
+        return hubs if len(hubs) < self.size else None
+
+    def _bfs(self, start: int) -> list[int]:
+        far = self.size + 1  # "unreachable"
+        dist = [far] * self.size
+        dist[start] = 0
+        frontier = [start]
+        while frontier:
+            nxt = []
+            for p in frontier:
+                for q in self.neighbours[p]:
+                    if dist[q] == far:
+                        dist[q] = dist[p] + 1
+                        nxt.append(q)
+            frontier = nxt
+        return dist
+
+
+def _interactions(circuit: ir.Circuit) -> dict[tuple[int, int], int]:
+    """How many two-qubit gates each pair of qubits shares."""
+    counts: dict[tuple[int, int], int] = {}
+    for op in circuit.ops:
+        if isinstance(op, ir.Gate) and len(op.qubits) == 2:
+            a, b = sorted(op.qubits)
+            counts[(a, b)] = counts.get((a, b), 0) + 1
+    return counts
+
+
+def _layouts(
+    circuit: ir.Circuit,
+    graph: _Graph,
+    limit: int,
+    seed: int,
+    allowed: set[int] | None,
+) -> list[tuple[int, ...]]:
+    """Up to `limit` distinct initial layouts, best first, using only `allowed`
+    physical qubits (or any, if None).
+
+    Each layout places the qubits one at a time, in breadth-first order of their
+    interactions, each on the free physical qubit closest (weighted by gate count)
+    to the qubits it interacts with that are already placed. Layouts differ in the
+    physical qubit the first one starts on and in random tie-breaking. A layout's
+    score is the fewest SWAPs its gates could need: each gate costs its qubits'
+    distance minus 1.
+    """
+    import random
+
+    n = len(circuit.qubits)
+    if allowed is not None and len(allowed) < n:
+        return []
+    free = sorted(allowed) if allowed is not None else list(range(graph.size))
+    counts = _interactions(circuit)
+    partners: dict[int, dict[int, int]] = {v: {} for v in range(n)}
+    for (a, b), c in counts.items():
+        partners[a][b] = c
+        partners[b][a] = c
+    first = max(range(n), key=lambda v: (sum(partners[v].values()), -v))
+    order = [first]
+    for v in order:
+        order.extend(
+            u
+            for u in sorted(partners[v], key=lambda u: -partners[v][u])
+            if u not in order
+        )
+    order.extend(v for v in range(n) if v not in order)
+
+    rng = random.Random(seed)
+    found: dict[tuple[int, ...], int] = {}
+    attempts = 0
+    while len(found) < limit and attempts < 5 * limit:
+        if attempts < len(free):
+            start = free[attempts]
+        else:
+            start = rng.choice(free)
+        attempts += 1
+        layout = _place(order, partners, graph, start, rng, n, free)
+        if layout is not None and layout not in found:
+            found[layout] = sum(
+                c * (graph.dist[layout[a]][layout[b]] - 1)
+                for (a, b), c in counts.items()
+            )
+    return sorted(found, key=lambda layout: (found[layout], layout))
+
+
+def _place(order, partners, graph, start, rng, n, free) -> tuple[int, ...] | None:  # noqa: ANN001
+    where: dict[int, int] = {order[0]: start}
+    used = {start}
+    for v in order[1:]:
+        placed = [(where[u], c) for u, c in partners[v].items() if u in where]
+        best_cost, choices = None, []
+        for p in free:
+            if p in used:
+                continue
+            if placed:
+                cost = sum(c * graph.dist[q][p] for q, c in placed)
+            else:
+                cost = min(graph.dist[q][p] for q in used)
+            if best_cost is None or cost < best_cost:
+                best_cost, choices = cost, [p]
+            elif cost == best_cost:
+                choices.append(p)
+        if not choices:
+            return None
+        p = rng.choice(choices)
+        where[v] = p
+        used.add(p)
+    return tuple(where[v] for v in range(n))
+
+
+class _Router:
+    """Insert SWAPs for one initial layout, checking fault tolerance as it goes."""
+
+    def __init__(
+        self, circuit: ir.Circuit, graph: _Graph, layout: tuple[int, ...], target: int
+    ) -> None:
+        self.circuit = circuit
+        self.graph = graph
+        self.target = target
+        self.at = list(layout)  # logical qubit -> physical qubit
+        self.holds: dict[int, int] = {p: v for v, p in enumerate(layout)}
+        self.out: list[ir.Operation] = []
+
+    def run(self) -> list[ir.Operation] | None:
+        ops = self.circuit.ops
+        for i, op in enumerate(ops):
+            if isinstance(op, ir.Gate) and len(op.qubits) == 2:
+                a, b = op.qubits
+                # Arrangements already reached while routing this gate. Never
+                # coming back to one rules out going round in circles.
+                seen = {tuple(self.at)}
+                while self.graph.dist[self.at[a]][self.at[b]] > 1:
+                    if not self._swap_towards(a, b, op, ops[i:], seen):
+                        return None
+            self.out.append(_on(op, self.at))
+        return self.out
+
+    def _swap_towards(
+        self,
+        a: int,
+        b: int,
+        gate: ir.Gate,
+        rest: tuple[ir.Operation, ...],
+        seen: set[tuple[int, ...]],
+    ) -> bool:
+        """Add one SWAP towards bringing a and b together.
+
+        Candidates, tried in this order (by lookahead within each kind), until one
+        keeps the distance:
+        0. move a or b one step along a shortest path, onto an unused qubit;
+        1. move a or b one step along the shortest path that goes only through
+           unused qubits (a detour);
+        2. move a qubit that blocks a shortest path aside, onto an unused qubit;
+        3. move a or b one step along a shortest path onto a used qubit.
+        Kinds 0-2 only ever SWAP a used qubit with an unused one, so a fault on
+        the SWAP harms a single qubit. A SWAP that returns to an arrangement in
+        `seen` is skipped. Returns False if no candidate keeps the distance.
+        """
+        dist = self.graph.dist
+        options: list[tuple[int, int, int, int]] = []
+
+        def add(kind: int, p: int, q: int) -> None:
+            options.append((kind, self._lookahead(p, q, rest), p, q))
+
+        for mover, other in ((a, b), (b, a)):
+            p, target = self.at[mover], self.at[other]
+            for q in self.graph.neighbours[p]:
+                if dist[q][target] < dist[p][target]:
+                    if q not in self.holds:
+                        add(0, p, q)
+                    else:
+                        add(3, p, q)
+                        for e in self.graph.neighbours[q]:
+                            if e not in self.holds:
+                                add(2, q, e)
+            hop = self._detour(p, target)
+            if hop is not None:
+                add(1, p, hop)
+        tried: set[tuple[int, int]] = set()
+        for _, _, p, q in sorted(options):
+            if (p, q) in tried:
+                continue
+            tried.add((p, q))
+            self._apply(p, q)
+            if tuple(self.at) in seen:
+                self._apply(p, q)
+                continue
+            swap = ir.Gate("swap", (p, q), origin=gate.origin)
+            trial = [*self.out, swap, *(_on(op, self.at) for op in rest)]
+            if self._keeps_distance(trial):
+                self.out.append(swap)
+                seen.add(tuple(self.at))
+                return True
+            self._apply(p, q)  # undo
+        return False
+
+    def _detour(self, start: int, target: int) -> int | None:
+        """The first step of the shortest path from `start` to a neighbour of
+        `target` that goes only through unused qubits, or None."""
+        previous = {start: start}
+        frontier = [start]
+        while frontier:
+            nxt = []
+            for p in frontier:
+                for q in self.graph.neighbours[p]:
+                    if q in previous or q in self.holds:
+                        continue
+                    previous[q] = p
+                    if self.graph.dist[q][target] == 1:
+                        while previous[q] != start:
+                            q = previous[q]
+                        return q
+                    nxt.append(q)
+            frontier = nxt
+        return None
+
+    def _apply(self, p: int, q: int) -> None:
+        vp, vq = self.holds.pop(p, None), self.holds.pop(q, None)
+        if vp is not None:
+            self.at[vp] = q
+            self.holds[q] = vp
+        if vq is not None:
+            self.at[vq] = p
+            self.holds[p] = vq
+
+    def _lookahead(self, p: int, q: int, rest: tuple[ir.Operation, ...]) -> int:
+        """Total distance of the next LOOKAHEAD two-qubit gates after SWAP(p, q)."""
+        self._apply(p, q)
+        total, seen = 0, 0
+        for op in rest:
+            if isinstance(op, ir.Gate) and len(op.qubits) == 2:
+                x, y = op.qubits
+                total += self.graph.dist[self.at[x]][self.at[y]]
+                seen += 1
+                if seen == LOOKAHEAD:
+                    break
+        self._apply(p, q)
+        return total
+
+    def _keeps_distance(self, ops: list[ir.Operation]) -> bool:
+        from ftqasm.ft_check import (
+            BFS_MAX_FAULTS,
+            circuit_distance,
+            exhaustive_distance,
+            fault_circuit,
+        )
+
+        trial = replace(
+            self.circuit,
+            ops=tuple(ops),
+            qubits=tuple(f"${p}" for p in range(self.graph.size)),
+            data_qubits=None,
+        )
+        noisy = fault_circuit(trial)
+        if self.target - 1 <= BFS_MAX_FAULTS:
+            dem = noisy.detector_error_model(decompose_errors=False)
+            return exhaustive_distance(dem, max_faults=self.target - 1) is None
+        found = circuit_distance(trial, noisy).value
+        return found is None or found >= self.target
+
+
+def respects(routed: Routed, edges: list[Edge]) -> bool:
+    """True if every two-qubit gate of `routed` acts along an edge of `edges`."""
+    allowed = set(undirected(edges))
+    for op in routed.circuit.ops:
+        if isinstance(op, ir.Gate) and len(op.qubits) == 2:
+            a, b = (routed.physical[q] for q in op.qubits)
+            if (min(a, b), max(a, b)) not in allowed:
+                return False
+    return True
+
+
+def _on(op: ir.Operation, at: list[int]) -> ir.Operation:
+    """`op` with its logical qubits replaced by their current physical qubits."""
+    match op:
+        case ir.Gate(qubits=qubits) | ir.Barrier(qubits=qubits):
+            return replace(op, qubits=tuple(at[q] for q in qubits))
+        case ir.Measure(qubit=q) | ir.Reset(qubit=q):
+            return replace(op, qubit=at[q])
+    return op
+
+
+def _compact(
+    original: ir.Circuit, ops: list[ir.Operation], depth_before: int
+) -> Routed:
+    """Renumber a routed circuit's physical qubits to just the ones it uses."""
+    used = sorted({q for op in ops for q in _op_qubits(op)})
+    index = {p: i for i, p in enumerate(used)}
+    renumbered = [
+        _on(op, [index.get(p, -1) for p in range(max(used, default=0) + 1)])
+        for op in ops
+    ]
+    circuit = replace(
+        original,
+        ops=tuple(renumbered),
+        qubits=tuple(f"${p}" for p in used),
+        data_qubits=None,
+    )
+    swaps = sum(1 for op in ops if isinstance(op, ir.Gate) and op.name == "swap")
+    return Routed(circuit, tuple(used), swaps, circuit_depth(circuit), depth_before)
