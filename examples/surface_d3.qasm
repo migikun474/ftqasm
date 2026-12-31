@@ -100,6 +100,10 @@ m[6] = measure d[6]; m[7] = measure d[7]; m[8] = measure d[8];
 #pragma detector zsyn[3] m[5] m[8]
 #pragma observable 0 m[0] m[1] m[2]
 
+// For the fault-tolerance check (ftqasm check --ft, expect ft).
+#pragma data_qubits d
+#pragma code_distance 3
+
 #pragma expect deterministic
 #pragma expect qubits 17
 #pragma expect gateset h cx
