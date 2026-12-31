@@ -6,7 +6,7 @@
 | 1. Lexer | Complete |
 | 2. Parser and AST | Complete |
 | 3. Semantic analysis | Complete |
-| 4. Lowering to IR | Not started |
+| 4. Lowering to IR | Complete |
 | 5. Back ends and noise models | Not started |
 | 6. Circuit test runner | Not started |
 | 7. Detector inference | Not started |
@@ -178,3 +178,61 @@ message names that iteration (`(at r = 3)`).
 **Verified:** `ruff check .`, `ruff format --check .`, `pytest` (204 tests) pass.
 `ftqasm check` reports no errors for every file in `examples/`. Each check has a
 failing example asserting the exact line, column and message.
+
+## Phase 4: Lowering to IR — 2026-12-31
+
+**Built:**
+- `src/ftqasm/ir.py`: frozen IR operations (`Gate`, `Measure`, `Reset`, `Barrier`,
+  `Detector`, `Observable`) with the fields from the plan, plus `origin`.
+  - An `Origin` holds the line and column in the main program (for inlined gates,
+    the call site), plus the chain of gate-body statements the operation was inlined
+    through. `Origin.describe()` gives "in gate 'g' (line 3), called at line 9".
+  - `Circuit` holds the operations, the source name of each qubit, the bit registers
+    and the number of measurements.
+  - `format_circuit` is the text printer.
+- `src/ftqasm/lower.py`: `lower(program, analysis) -> Circuit`. It numbers qubits in
+  declaration order, unrolls loops, inlines custom gates recursively, gives each
+  measurement a record index, resolves detector and observable references to record
+  indices, and turns `if (c[i])` into a gate conditioned on the latest record of
+  `c[i]`.
+- `ftqasm compile file.qasm --target ir` prints the IR. `--target` is required; only
+  `ir` exists until Phase 5.
+
+**Refactor:** the measurement-record logic moved out of the Phase 3 checker into
+`semantic.MeasurementRecord`, which both the checker and the lowering pass use. The
+`@r` / `@r-1` rule therefore has one implementation: the checker turns its
+`ResolveError` into a source-located error, and lowering takes the record index. All
+Phase 3 tests passed unchanged after the move.
+
+**Files:** `src/ftqasm/ir.py`, `src/ftqasm/lower.py`, `src/ftqasm/semantic.py`,
+`src/ftqasm/cli.py`, `tests/test_lower.py`, `tests/test_cli.py`.
+
+**Decisions:**
+- `lower` refuses a program with semantic errors (`LoweringError`), so it can assume
+  every name, index and reference is valid.
+- A bare `barrier;` lowers to a barrier on every qubit, and `barrier q;` to every
+  qubit of `q`. The IR always lists qubits explicitly.
+- A conditional custom gate puts the same condition on every operation it inlines
+  to. Phase 5's Stim back end rejects conditional gates that are not Paulis.
+- `expect` pragmas produce no IR. Phase 6 reads them from the AST.
+- A single bit `b` is stored as `("b", 0)`; `Circuit.bit_registers` records that its
+  size is `None`.
+
+**Hand check of `rep_code_d3.qasm`'s IR.** Qubits are 0–2 = `d[0..2]` and
+3–4 = `a[0..1]`. There are 36 operations and 9 measurements. I checked each part
+against the source:
+
+| Part | IR | Check |
+|---|---|---|
+| Each round | `reset 3`, `reset 4`, then `cx 0,3`, `cx 1,3`, `cx 1,4`, `cx 2,4`, then `measure 3`, `measure 4` | `zz_check d[i], d[i+1], a[i]` inlines to two CNOTs onto the ancilla, so `a[0]` collects Z(d0)Z(d1) and `a[1]` collects Z(d1)Z(d2). The origins show the call line and the body line (`@25:1 > zz_check@18:5`). |
+| Records | round 0 → rec[0..1], r=1 → rec[2..3], r=2 → rec[4..5], data → rec[6..8] | One new record index per measurement, in execution order. |
+| Round-0 detectors | `rec[0]`, `rec[1]` | The data qubits start in \|0>, so the first syndrome is 0 without noise. |
+| r = 1 detectors | `rec[2] rec[0]`, `rec[3] rec[1]` | `syn[i]@r-1` in the first iteration is the last measurement before the loop (round 0), as approved in Phase 2. |
+| r = 2 detectors | `rec[4] rec[2]`, `rec[5] rec[3]` | `@r-1` is iteration r = 1. |
+| Boundary detectors | `rec[6] rec[7] rec[4]`, `rec[7] rec[8] rec[5]` | m[0]⊕m[1] equals the last syn[0], and m[1]⊕m[2] the last syn[1]. |
+| Observable 0 | `rec[6]` | m[0], a logical Z of the repetition code. |
+
+Every detector is a parity that is 0 without noise. Phase 5's noiseless Stim run
+will check this by simulation.
+
+**Verified:** `ruff check .`, `ruff format --check .`, `pytest` (227 tests) pass.

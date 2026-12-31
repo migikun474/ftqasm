@@ -135,13 +135,110 @@ def names_in(expr: ast.Expr) -> list[ast.Name]:
 Bit = tuple[str, int]  # (register name, index); a single bit or qubit has index 0
 
 
+class ResolveError(Exception):
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(message)
+
+
 @dataclass
-class _Loop:
+class LoopFrame:
     var: str
     start: int
     value: int
-    loop_start: int  # measurement-record length when the loop began
+    loop_start: int  # record length when the loop began
     iteration_starts: dict[int, int] = field(default_factory=dict)
+
+
+class MeasurementRecord:
+    """The numbered list of measurements, in the order they happen.
+
+    Both the checker and the lowering pass walk the program in execution order
+    (loops unrolled) and keep one of these. It owns the enclosing-loop stack, so it
+    can resolve pragma references such as `c[0]@r-1` to a record index, following
+    the rules in docs/language.md.
+    """
+
+    def __init__(self) -> None:
+        self.length = 0
+        self.history: dict[Bit, list[int]] = {}
+        self.loops: list[LoopFrame] = []
+
+    def measure(self, bit: Bit) -> int:
+        index = self.length
+        self.history.setdefault(bit, []).append(index)
+        self.length += 1
+        return index
+
+    def latest(self, bit: Bit) -> int | None:
+        records = self.history.get(bit)
+        return records[-1] if records else None
+
+    def enter_loop(self, var: str, start: int) -> LoopFrame:
+        frame = LoopFrame(var, start, start, self.length)
+        self.loops.append(frame)
+        return frame
+
+    def start_iteration(self, frame: LoopFrame, value: int) -> None:
+        frame.value = value
+        frame.iteration_starts[value] = self.length
+
+    def exit_loop(self) -> None:
+        self.loops.pop()
+
+    def bindings(self) -> dict[str, int | float]:
+        return {frame.var: frame.value for frame in self.loops}
+
+    def when(self) -> str:
+        """' (at r = 2)', naming the current iteration of every enclosing loop."""
+        if not self.loops:
+            return ""
+        return " (at " + ", ".join(f"{f.var} = {f.value}" for f in self.loops) + ")"
+
+    def resolve(self, b: ast.BitRef) -> int:
+        """The record index `b` names. Raises `ResolveError` if there is none."""
+        bit = (b.name, b.index)
+        records = self.history.get(bit, [])
+        text = source(b)
+        if b.iteration is None:
+            if not records:
+                raise ResolveError(f"{text} has not been measured before this pragma")
+            return records[-1]
+        if not self.loops:
+            raise ResolveError(f"'{text}' uses '@{b.iteration}' outside a for loop")
+        loop = next((f for f in reversed(self.loops) if f.var == b.iteration), None)
+        if loop is None:
+            raise ResolveError(
+                f"'@{b.iteration}' in '{text}' is not an enclosing loop variable"
+            )
+        target = loop.value - b.offset
+        var, name = loop.var, f"{b.name}[{b.index}]"
+        if target >= loop.start:
+            lo = loop.iteration_starts[target]
+            hi = loop.iteration_starts.get(target + 1, self.length)
+            found = [r for r in records if lo <= r < hi]
+            if not found:
+                if b.offset == 0:
+                    where = "yet in this iteration"
+                else:
+                    where = f"in iteration {var} = {target}"
+                raise ResolveError(
+                    f"'{text}': {name} is not measured {where}{self.when()}"
+                )
+            return found[-1]
+        if target == loop.start - 1:
+            found = [r for r in records if r < loop.loop_start]
+            if not found:
+                raise ResolveError(
+                    f"'{text}' refers to the last measurement of {name} before the "
+                    f"loop, but {name} is not measured before the loop{self.when()}"
+                )
+            return found[-1]
+        raise ResolveError(
+            f"'{text}' refers to iteration {var} = {target}{self.when()}; the "
+            f"earliest that can be referenced is {var} = {loop.start - 1}, the "
+            "code before the loop"
+        )
 
 
 class _Checker:
@@ -151,11 +248,7 @@ class _Checker:
         self.registers: dict[str, Register] = {}
         self.gates: dict[str, GateSignature] = dict(BUILTIN_GATES)
         self.recursive: set[str] = set()
-        self.loops: list[_Loop] = []
-        # Measurement record: how many measurements so far, and which record
-        # entries each bit was measured into.
-        self.record_length = 0
-        self.history: dict[Bit, list[int]] = {}
+        self.record = MeasurementRecord()
         self.top_level_decls = {
             s.name: s
             for s in reversed(program.statements)
@@ -173,12 +266,6 @@ class _Checker:
         self.errors.setdefault(
             (node.line, node.col), SemanticError(node.line, node.col, message)
         )
-
-    def when(self) -> str:
-        """' (at r = 2)', naming the current iteration of every enclosing loop."""
-        if not self.loops:
-            return ""
-        return " (at " + ", ".join(f"{lp.var} = {lp.value}" for lp in self.loops) + ")"
 
     def check_version(self) -> None:
         version = self.program.version
@@ -313,8 +400,7 @@ class _Checker:
                 bits = self.resolve(s.bit, "bit")
                 self.resolve(s.qubit, "qubit")
                 for bit in bits:
-                    self.history.setdefault(bit, []).append(self.record_length)
-                    self.record_length += 1
+                    self.record.measure(bit)
             case ast.Reset():
                 self.resolve(s.qubit, "qubit")
             case ast.Barrier():
@@ -402,7 +488,7 @@ class _Checker:
 
     def if_stmt(self, s: ast.If) -> None:
         for bit in self.resolve(s.bit, "bit"):
-            if not self.history.get(bit):
+            if self.record.latest(bit) is None:
                 self.error(
                     s.bit,
                     f"{_show(bit, self.registers)} is used in an if condition before "
@@ -426,7 +512,7 @@ class _Checker:
             self.error(s, f"loop variable '{s.var}' has the same name as a register")
         elif s.var in self.gates:
             self.error(s, f"loop variable '{s.var}' has the same name as a gate")
-        elif any(loop.var == s.var for loop in self.loops):
+        elif any(loop.var == s.var for loop in self.record.loops):
             self.error(s, f"loop variable '{s.var}' is already used by an outer loop")
         if s.start > s.end:
             self.error(
@@ -435,18 +521,16 @@ class _Checker:
                 "the end",
             )
             return
-        loop = _Loop(s.var, s.start, s.start, self.record_length)
-        self.loops.append(loop)
+        frame = self.record.enter_loop(s.var, s.start)
         for value in range(s.start, s.end + 1):
-            loop.value = value
-            loop.iteration_starts[value] = self.record_length
+            self.record.start_iteration(frame, value)
             self.walk(s.body, top_level=False)
-        self.loops.pop()
+        self.record.exit_loop()
 
     # --- references ---------------------------------------------------------------
 
     def loop_bindings(self) -> dict[str, int | float]:
-        return {loop.var: loop.value for loop in self.loops}
+        return self.record.bindings()
 
     def lookup(self, ref: ast.Ref | ast.BitRef) -> Register | None:
         reg = self.registers.get(ref.name)
@@ -455,7 +539,7 @@ class _Checker:
         name = ref.name
         if name in self.gates:
             self.error(ref, f"'{name}' is a gate, not a register")
-        elif any(loop.var == name for loop in self.loops):
+        elif any(loop.var == name for loop in self.record.loops):
             self.error(ref, f"'{name}' is a loop variable, not a register")
         elif name in self.top_level_decls:
             line = self.top_level_decls[name].line
@@ -495,7 +579,7 @@ class _Checker:
             self.error(
                 ref,
                 f"index {index} is out of range for '{ref.name}', which has "
-                f"{_count(reg.size, kind)}{self.when()}",
+                f"{_count(reg.size, kind)}{self.record.when()}",
             )
             return []
         return [(reg.name, index)]
@@ -536,47 +620,10 @@ class _Checker:
                 f"{_count(reg.size, 'bit')}",
             )
             return
-        bit = (b.name, b.index)
-        records = self.history.get(bit, [])
-        text = source(b)
-        if b.iteration is None:
-            if not records:
-                self.error(b, f"{text} has not been measured before this pragma")
-            return
-        if not self.loops:
-            self.error(b, f"'{text}' uses '@{b.iteration}' outside a for loop")
-            return
-        loop = next((lp for lp in reversed(self.loops) if lp.var == b.iteration), None)
-        if loop is None:
-            self.error(
-                b, f"'@{b.iteration}' in '{text}' is not an enclosing loop variable"
-            )
-            return
-        target = loop.value - b.offset
-        var, name = loop.var, f"{b.name}[{b.index}]"
-        if target >= loop.start:
-            lo = loop.iteration_starts[target]
-            hi = loop.iteration_starts.get(target + 1, self.record_length)
-            if not any(lo <= r < hi for r in records):
-                if b.offset == 0:
-                    where = "yet in this iteration"
-                else:
-                    where = f"in iteration {var} = {target}"
-                self.error(b, f"'{text}': {name} is not measured {where}{self.when()}")
-        elif target == loop.start - 1:
-            if not any(r < loop.loop_start for r in records):
-                self.error(
-                    b,
-                    f"'{text}' refers to the last measurement of {name} before the "
-                    f"loop, but {name} is not measured before the loop{self.when()}",
-                )
-        else:
-            self.error(
-                b,
-                f"'{text}' refers to iteration {var} = {target}{self.when()}; the "
-                f"earliest that can be referenced is {var} = {loop.start - 1}, the "
-                "code before the loop",
-            )
+        try:
+            self.record.resolve(b)
+        except ResolveError as err:
+            self.error(b, err.message)
 
 
 _DESCRIPTIONS: dict[type, str] = {
