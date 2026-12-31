@@ -111,7 +111,13 @@ comment, illegal characters, unterminated comments, `1.5e-3`, and `pi`.
 - Per-parse warnings are collected on the lexer object, because PLY passes it to
   every grammar action.
 
-**Verified:** `ruff check .`, `ruff format --check .`, `pytest` (102 tests) pass.
+**Verified:** `ruff check .`, `ruff format --check .`, `pytest` (117 tests) pass,
+locally on Python 3.14 and in CI on Python 3.11 and 3.12.
+
+**Bug found by CI:** `p_error` was annotated with `yacc.LexToken`, which does not
+exist (it is `ply.lex.LexToken`). Python 3.14 evaluates annotations lazily, so this
+only failed on 3.11. `tests/test_annotations.py` now resolves every type hint in the
+package, which fails on any Python version. The test was checked to fail before the fix.
 
 **Open:** the owner's review of `docs/language.md`, including how `@r-1` behaves in
 a loop's first iteration. Phase 2 is not Complete until then.
