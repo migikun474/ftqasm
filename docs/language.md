@@ -139,7 +139,7 @@ c[1] = measure q[1];
 The compiler keeps a **measurement record**: one numbered list of every measurement,
 in the order the measurements happen once loops are unrolled. Every `bit_ref`
 resolves to one entry in that list. Loops re-measure into the same classical bits,
-so `s[0]` can name a different record entry in each iteration. The `@` suffix says
+so `syn[0]` can name a different record entry in each iteration. The `@` suffix says
 which one.
 
 | Reference | Meaning |
@@ -167,19 +167,77 @@ Rules:
 
 ```qasm
 for int r in [0:2] {
-    s[0] = measure a[0];
-    #pragma detector s[0]@r s[0]@r-1
+    syn[0] = measure a[0];
+    #pragma detector syn[0]@r syn[0]@r-1
 }
 ```
 
 The loop makes record entries 0, 1 and 2, one per iteration. In iteration `r = 2`,
 the detector is `{record 2, record 1}`. In iteration `r = 1`, it is
-`{record 1, record 0}`. In iteration `r = 0`, `s[0]@r-1` names iteration `-1`, which
+`{record 1, record 0}`. In iteration `r = 0`, `syn[0]@r-1` names iteration `-1`, which
 is the code before the loop. That code measures nothing here, so this is an error.
 
 `examples/rep_code_d3.qasm` avoids the error by writing round 0 before a
-`for int r in [1:2]` loop. In iteration `r = 1`, `s[0]@r-1` is then round 0's
+`for int r in [1:2]` loop. In iteration `r = 1`, `syn[0]@r-1` is then round 0's
 measurement.
+
+## Semantic rules (Phase 3, `ftqasm check`)
+
+`ftqasm check` reports every error it finds, sorted by position, as
+`file:line:col: error: message`. It walks loops once per iteration with the loop
+variable bound. An error that repeats in several iterations is reported once, for
+the first iteration that has it.
+
+**Names and declarations**
+
+- Registers, gates and loop variables share one namespace, as in OpenQASM 3. A
+  register cannot be called `s` or `h`, and a loop variable cannot reuse a register
+  or gate name.
+- Registers must be declared before they are used, and only at the top level, not
+  inside a loop or `if`. Declaring a name twice is an error.
+- Gate names are global: a gate may call a gate defined later in the file. Built-in
+  gates (`id x y z h s sdg t tdg rx ry rz cx cz swap`) cannot be redefined. Gate
+  definitions are only allowed at the top level.
+- Only `include "stdgates.inc";` is accepted, and it reads no file. The built-in
+  gates are available with or without it.
+- A header with a version other than 3.x is an error.
+
+**Gates**
+
+- A gate call must match the gate's number of parameters and of qubits.
+- One gate call cannot use the same qubit twice (`cx q[0], q[0];`).
+- A gate body sees only its own parameters and qubit arguments, plus gate names.
+  It cannot see registers, and its arguments cannot be indexed.
+- Recursion, direct or through other gates, is an error. It is reported at the call
+  that closes the cycle, e.g. `recursive gate definition: a -> b -> a`.
+
+**Qubits, bits and indices**
+
+- A register declared with a size must be indexed (`q[0]`). There is no
+  broadcasting in version 1, except that `barrier q;` covers the whole register.
+- A single qubit or bit (`qubit q;`) cannot be indexed.
+- An index must evaluate to a whole number within the register, using the current
+  values of loop variables.
+- Gate calls, `reset` and `barrier` take qubits. `measure` stores into a bit. An
+  `if` condition and a pragma reference must be bits.
+
+**Control flow**
+
+- An `if` body must be exactly one gate call, and its condition bit must have been
+  measured earlier.
+- A `for` range whose start is greater than its end is an error.
+
+**Pragmas**
+
+- Every bit reference must name a bit of a bit register, in range. A single bit
+  (`bit b;`) cannot be referenced from a pragma, because pragma syntax needs an index.
+- The named measurement must exist, under the measurement-record rules above.
+
+**Constant folding**
+
+- Angle expressions are folded to floats once their names are bound: loop variables
+  at the top level, and gate parameters when a custom gate is called. Division by
+  zero is an error. When it happens inside a gate body, it is reported at the call.
 
 ## Decisions made in review (2026-12-31)
 

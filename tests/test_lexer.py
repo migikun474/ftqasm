@@ -53,12 +53,12 @@ def test_rep_code_d3_token_stream() -> None:
     assert counts["INT_TYPE"] == 1
     assert counts["IN"] == 1
     assert [t.value for t in toks if t.type == "PRAGMA"] == [
-        "detector s[0]",
-        "detector s[1]",
-        "detector s[0]@r s[0]@r-1",
-        "detector s[1]@r s[1]@r-1",
-        "detector m[0] m[1] s[0]",
-        "detector m[1] m[2] s[1]",
+        "detector syn[0]",
+        "detector syn[1]",
+        "detector syn[0]@r syn[0]@r-1",
+        "detector syn[1]@r syn[1]@r-1",
+        "detector m[0] m[1] syn[0]",
+        "detector m[1] m[2] syn[1]",
         "observable 0 m[0]",
     ]
     loop = [t for t in toks if t.type == "FOR"][0]

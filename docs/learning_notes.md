@@ -96,3 +96,46 @@ as one token. A small hand-written parser then splits it into words and turns ea
 word into a `BitRef(name, index, iteration, offset)`. Keeping pragmas out of the main
 grammar means the OpenQASM grammar stays standard, and the pragma syntax can change
 without touching it.
+
+## Phase 3: Semantic analysis
+
+**What this phase does.** The parser only knows whether the *shape* of the program is
+right. `cx q[0], q[0];` has a perfect shape but is meaningless: a CNOT needs two
+different qubits. Semantic analysis checks meaning. Is every name declared? Is every
+index in range? Does each gate get the right number of qubits? Does each detector
+refer to a measurement that actually happened? It reports all the problems at once,
+each with its line and column.
+
+**The one idea to explain in an interview: symbol tables and scopes.** The checker
+keeps a table of every name it has seen: registers with their kind and size, and gates
+with their number of parameters and qubits. Looking a name up in the table answers
+"is this declared, and what is it?". A *scope* limits which names are visible. Inside
+`gate zz_check x, y, anc { ... }`, only `x`, `y`, `anc` and gate names are visible,
+not the registers. That is what makes a gate reusable: its body cannot secretly
+depend on `d[0]`.
+
+A second idea: **recursion is a cycle in a graph.** Draw an arrow from each gate to
+every gate its body calls. A gate is recursive exactly when following arrows can lead
+back to it. A depth-first search finds such a cycle and prints it, e.g.
+`recursive gate definition: a -> b -> a`.
+
+**A tiny worked example.**
+
+```qasm
+qubit[2] q;
+bit[2] c;
+for int r in [0:2] {
+    c[0] = measure q[0];
+    #pragma detector c[0]@r c[0]@r-1
+}
+```
+
+The checker walks the loop three times. At `r = 0`, `c[0]@r-1` asks for the last
+measurement of `c[0]` before the loop, and there is none. So it reports:
+
+```
+5:29: error: 'c[0]@r-1' refers to the last measurement of c[0] before the loop,
+but c[0] is not measured before the loop (at r = 0)
+```
+
+Adding one `c[0] = measure q[0];` before the loop fixes it.
