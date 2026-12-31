@@ -241,11 +241,6 @@ def test_error_rates_combine_repeated_mechanisms() -> None:
 # --- skips, loading and discovery ------------------------------------------------
 
 
-def test_later_phase_assertions_are_skipped(tmp_path: Path) -> None:
-    src = "qubit q;\n#pragma expect distance 3\n#pragma expect ft\n"
-    assert run(tmp_path, src) == [(SKIP, "needs Phase 8"), (SKIP, "needs Phase 8")]
-
-
 def test_file_that_does_not_load_fails(tmp_path: Path) -> None:
     path = write(tmp_path, "bad.qasm", "qubit q;\nh q[0];\n#pragma expect ft\n")
     assert run_file(path) == [
@@ -293,11 +288,9 @@ def test_cli_runs_examples(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["test", str(EXAMPLES)]) == 0
     out = capsys.readouterr().out.splitlines()
     assert f"{EXAMPLES}/bell.qasm:15: expect deterministic: PASS" in out
-    assert (
-        f"{EXAMPLES}/rep_code_d3.qasm:56: expect distance 3: SKIP (needs Phase 8)"
-        in out
-    )
-    assert re.fullmatch(r"\d+ passed, 0 failed, \d+ skipped", out[-1])
+    assert f"{EXAMPLES}/rep_code_d3.qasm:60: expect distance 3: PASS" in out
+    assert f"{EXAMPLES}/bad_hook_order.qasm:120: expect distance 2: PASS" in out
+    assert re.fullmatch(r"\d+ passed, 0 failed, 0 skipped", out[-1])
 
 
 def test_cli_exits_with_error_on_failure(
@@ -309,8 +302,9 @@ def test_cli_exits_with_error_on_failure(
     assert capsys.readouterr().out.splitlines() == [
         f"{tmp_path}/a.qasm:2: expect qubits 1: PASS",
         f"{tmp_path}/b.qasm:2: expect qubits 4: FAIL (the program has 1 qubit)",
-        f"{tmp_path}/b.qasm:3: expect ft: SKIP (needs Phase 8)",
-        "1 passed, 1 failed, 1 skipped",
+        f"{tmp_path}/b.qasm:3: expect ft: PASS (check (b) skipped: needs "
+        "#pragma data_qubits and #pragma code_distance)",
+        "2 passed, 1 failed, 0 skipped",
     ]
 
 

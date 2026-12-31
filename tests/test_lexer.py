@@ -60,6 +60,8 @@ def test_rep_code_d3_token_stream() -> None:
         "detector m[0] m[1] syn[0]",
         "detector m[1] m[2] syn[1]",
         "observable 0 m[0]",
+        "data_qubits d",
+        "code_distance 3",
         "expect deterministic",
         "expect qubits 5",
         "expect gateset cx",
