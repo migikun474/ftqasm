@@ -6,7 +6,8 @@ from pathlib import Path
 
 from ftqasm.ast import format_ast
 from ftqasm.lexer import LexError
-from ftqasm.parser import ParseError, parse
+from ftqasm.parser import ParseError, ParseResult, parse
+from ftqasm.semantic import analyze
 
 ERROR_EXIT_CODE = 1
 NOT_IMPLEMENTED_EXIT_CODE = 2
@@ -35,25 +36,48 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "parse":
         return run_parse(args.path)
+    if args.command == "check":
+        return run_check(args.path)
     print(f"ftqasm {args.command}: not implemented yet", file=sys.stderr)
     return NOT_IMPLEMENTED_EXIT_CODE
 
 
 def run_parse(path: str) -> int:
+    result = read_and_parse(path)
+    if result is None:
+        return ERROR_EXIT_CODE
+    print(format_ast(result.program))
+    return 0
+
+
+def run_check(path: str) -> int:
+    result = read_and_parse(path)
+    if result is None:
+        return ERROR_EXIT_CODE
+    errors = analyze(result.program).errors
+    for e in errors:
+        print(f"{path}:{e.line}:{e.col}: error: {e.message}", file=sys.stderr)
+    if errors:
+        return ERROR_EXIT_CODE
+    print(f"{path}: no errors")
+    return 0
+
+
+def read_and_parse(path: str) -> ParseResult | None:
+    """Read and parse `path`, printing warnings. None after printing an error."""
     try:
         source = Path(path).read_text()
     except OSError as err:
         print(f"{path}: error: cannot read file: {err.strerror}", file=sys.stderr)
-        return ERROR_EXIT_CODE
+        return None
     try:
         result = parse(source)
     except (LexError, ParseError) as err:
         print(f"{path}:{err.line}:{err.col}: error: {err.message}", file=sys.stderr)
-        return ERROR_EXIT_CODE
+        return None
     for w in result.warnings:
         print(f"{path}:{w.line}:{w.col}: warning: {w.message}", file=sys.stderr)
-    print(format_ast(result.program))
-    return 0
+    return result
 
 
 if __name__ == "__main__":

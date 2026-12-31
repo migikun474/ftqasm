@@ -16,7 +16,7 @@ def test_help_lists_all_subcommands(capsys: pytest.CaptureFixture[str]) -> None:
         assert name in out
 
 
-@pytest.mark.parametrize("command", ["check", "compile", "test"])
+@pytest.mark.parametrize("command", ["compile", "test"])
 def test_subcommands_not_implemented(
     command: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -62,3 +62,30 @@ def test_parse_prints_warnings(
 def test_parse_missing_file(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["parse", "no/such/file.qasm"]) == ERROR_EXIT_CODE
     assert "cannot read file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("path", sorted(EXAMPLES.glob("*.qasm")), ids=lambda p: p.name)
+def test_check_passes_examples(path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["check", str(path)]) == 0
+    assert capsys.readouterr().out == f"{path}: no errors\n"
+
+
+def test_check_reports_every_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.qasm"
+    bad.write_text("qubit[2] q;\ncx q[0], q[0];\nh q[2];\n")
+    assert main(["check", str(bad)]) == ERROR_EXIT_CODE
+    assert capsys.readouterr().err == (
+        f"{bad}:2:10: error: qubit q[0] is used twice in one gate call\n"
+        f"{bad}:3:3: error: index 2 is out of range for 'q', which has 2 qubits\n"
+    )
+
+
+def test_check_reports_parse_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.qasm"
+    bad.write_text("qubit q\n")
+    assert main(["check", str(bad)]) == ERROR_EXIT_CODE
+    assert capsys.readouterr().err == f"{bad}:2:1: error: unexpected end of file\n"
