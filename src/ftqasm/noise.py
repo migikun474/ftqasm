@@ -2,13 +2,15 @@
 
 A model is asked for extra Stim instructions at four points: after a gate, before a
 measurement, after a reset, and at the end of each time step (layer), for idle
-noise. The rules and their sources are written up in docs/design.md.
+noise. It may also rewrite gates into its native gate set first. The rules and
+their sources are written up in docs/design.md.
 
 - `none`: no noise.
 - `depolarizing:p`: DEPOLARIZE1(p) / DEPOLARIZE2(p) after 1- and 2-qubit gates,
   X_ERROR(p) before each measurement and after each reset. No idle noise.
 - `si1000:p`: the superconducting-inspired model of Gidney, Newman, Fowler and
   Broughton, "A Fault-Tolerant Honeycomb Memory", Quantum 5, 605 (2021), Table 2.
+  Its only two-qubit gate is CZ, so CX and SWAP are decomposed into CZ and H.
 """
 
 from dataclasses import dataclass
@@ -16,10 +18,6 @@ from dataclasses import dataclass
 
 class NoiseSpecError(Exception):
     """A `--noise` value that cannot be used."""
-
-
-class UnsupportedByNoiseModel(Exception):
-    """An operation the chosen noise model does not define noise for."""
 
 
 @dataclass(frozen=True)
@@ -32,6 +30,12 @@ class Layer:
 
 class NoiseModel:
     """The noiseless model. Subclasses override the hooks they need."""
+
+    def native_gates(
+        self, gate: str, qubits: tuple[int, ...]
+    ) -> list[tuple[str, tuple[int, ...]]]:
+        """The Stim gates to emit for `gate`. By default, the gate itself."""
+        return [(gate, qubits)]
 
     def after_gate(self, gate: str, qubits: tuple[int, ...]) -> list[str]:
         return []
@@ -73,21 +77,36 @@ class SI1000(NoiseModel):
 
     CZ(p), AnyClifford1(p/10), InitZ(2p), MZ(5p), Idle(p/10), ResonatorIdle(2p).
     Idle and ResonatorIdle stack: a qubit can get both in one time step.
+
+    CZ is the only two-qubit gate in this gate set. CX(c, t) is emitted as
+    H(t) CZ(c, t) H(t), and SWAP(a, b) as CX(a, b) CX(b, a) CX(a, b).
     """
 
     p: float
     # MZ(5p) is a bit flip of strength 5p, which must be at most 1.
     max_p = 0.2
 
+    def native_gates(
+        self, gate: str, qubits: tuple[int, ...]
+    ) -> list[tuple[str, tuple[int, ...]]]:
+        if gate == "CX":
+            control, target = qubits
+            return [("H", (target,)), ("CZ", (control, target)), ("H", (target,))]
+        if gate == "SWAP":
+            a, b = qubits
+            return [
+                *self.native_gates("CX", (a, b)),
+                *self.native_gates("CX", (b, a)),
+                *self.native_gates("CX", (a, b)),
+            ]
+        return [(gate, qubits)]
+
     def after_gate(self, gate: str, qubits: tuple[int, ...]) -> list[str]:
         if len(qubits) == 1:
             return [_channel("DEPOLARIZE1", self.p / 10, qubits)]
-        if gate == "CZ":
-            return [_channel("DEPOLARIZE2", self.p, qubits)]
-        raise UnsupportedByNoiseModel(
-            f"the si1000 noise model defines two-qubit noise only for CZ, not "
-            f"{gate}; how to apply it to other two-qubit gates is not decided yet"
-        )
+        # After `native_gates`, the only two-qubit gate left is CZ.
+        assert gate == "CZ", gate
+        return [_channel("DEPOLARIZE2", self.p, qubits)]
 
     def before_measure(self, qubit: int) -> list[str]:
         return [_channel("X_ERROR", 5 * self.p, [qubit])]
