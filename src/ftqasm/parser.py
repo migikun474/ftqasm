@@ -358,9 +358,11 @@ def _parser() -> yacc.LRParser:
 # --- pragmas ---------------------------------------------------------------------
 #
 # A pragma's text is split into words at spaces and commas. Bit references are
-# `name[index]`, optionally followed by `@var` or `@var-k` (k >= 0).
+# `name[index]`, optionally followed by `@var` or `@var-k` (k >= 0). Qubit
+# references (in `data_qubits`) are `name[index]`, or `name` for a whole register.
 
 _BIT_REF = re.compile(r"([A-Za-z_]\w*)\[(\d+)\](?:@([A-Za-z_]\w*)(?:-(\d+))?)?\Z")
+_QUBIT_REF = re.compile(r"([A-Za-z_]\w*)(?:\[(\d+)\])?\Z")
 _INT = re.compile(r"\d+\Z")
 _IDENT = re.compile(r"[A-Za-z_]\w*\Z")
 
@@ -402,6 +404,19 @@ def parse_pragma(
                 raise ParseError(line, kind.col, "observable needs an index")
             index = _int(args[0], line, "observable index")
             return ast.Observable(index, _bit_refs(args[1:], kind, line), **at)
+        case "data_qubits":
+            if not args:
+                raise ParseError(line, kind.col, "data_qubits needs at least one qubit")
+            return ast.DataQubits(tuple(_qubit_ref(w, line) for w in args), **at)
+        case "code_distance":
+            if len(args) != 1:
+                raise ParseError(
+                    line, kind.col, "usage: #pragma code_distance <d>, e.g. 3"
+                )
+            distance = _int(args[0], line, "code distance")
+            if distance < 1:
+                raise ParseError(line, args[0].col, "code distance must be at least 1")
+            return ast.CodeDistance(distance, **at)
         case "expect":
             return _expect(args, kind, line, pragma_col)
     warnings.append(
@@ -429,6 +444,23 @@ def _bit_ref(word: _Word, line: int) -> ast.BitRef:
         )
     name, index, var, offset = m.groups()
     return ast.BitRef(name, int(index), var, int(offset or 0), line=line, col=word.col)
+
+
+def _qubit_ref(word: _Word, line: int) -> ast.Ref:
+    m = _QUBIT_REF.match(word.text)
+    if m is None:
+        raise ParseError(
+            line,
+            word.col,
+            f"invalid qubit reference '{word.text}'; expected name[i] or name",
+        )
+    name, index = m.groups()
+    at = {"line": line, "col": word.col}
+    if index is None:
+        return ast.Ref(name, **at)
+    # The index's own column: after the name and the '['.
+    number = ast.Number(int(index), line=line, col=word.col + len(name) + 1)
+    return ast.Ref(name, number, **at)
 
 
 def _int(word: _Word, line: int, what: str) -> int:

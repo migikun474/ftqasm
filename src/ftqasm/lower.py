@@ -42,6 +42,8 @@ class _Lowerer:
         self.qubit_index: dict[tuple[str, int], int] = {}
         self.qubit_names: list[str] = []
         self.bit_registers: list[tuple[str, int | None]] = []
+        self.data_qubits: set[int] | None = None
+        self.code_distance: int | None = None
 
     def run(self) -> ir.Circuit:
         for reg in self.analysis.registers.values():
@@ -50,11 +52,14 @@ class _Lowerer:
             else:
                 self.bit_registers.append((reg.name, reg.size))
         self.walk(self.program.statements)
+        data = None if self.data_qubits is None else tuple(sorted(self.data_qubits))
         return ir.Circuit(
             tuple(self.ops),
             tuple(self.qubit_names),
             tuple(self.bit_registers),
             self.record.length,
+            data,
+            self.code_distance,
         )
 
     def add_qubits(self, name: str, size: int | None) -> None:
@@ -104,6 +109,12 @@ class _Lowerer:
             case ast.Observable(index=index, bits=bits):
                 records = tuple(self.record.resolve(b) for b in bits)
                 self.ops.append(ir.Observable(index, records, origin=origin))
+            case ast.DataQubits(qubits=refs):
+                if self.data_qubits is None:
+                    self.data_qubits = set()
+                self.data_qubits.update(self.qubits_of(refs))
+            case ast.CodeDistance(distance=distance):
+                self.code_distance = distance
             # Declarations, includes, gate definitions and expect pragmas produce
             # no operations.
 
@@ -158,8 +169,12 @@ class _Lowerer:
         """A bare `barrier;` covers every qubit; `barrier q;` covers register q."""
         if not s.qubits:
             return tuple(range(len(self.qubit_names)))
+        return self.qubits_of(s.qubits)
+
+    def qubits_of(self, refs: tuple[ast.Ref, ...]) -> tuple[int, ...]:
+        """The qubits `refs` name, with an unindexed register meaning all of it."""
         qubits: list[int] = []
-        for ref in s.qubits:
+        for ref in refs:
             size = self.analysis.registers[ref.name].size
             if ref.index is None and size is not None:
                 qubits.extend(self.qubit_index[(ref.name, i)] for i in range(size))

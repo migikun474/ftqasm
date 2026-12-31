@@ -249,6 +249,7 @@ class _Checker:
         self.gates: dict[str, GateSignature] = dict(BUILTIN_GATES)
         self.recursive: set[str] = set()
         self.record = MeasurementRecord()
+        self.code_distance: ast.CodeDistance | None = None
         self.top_level_decls = {
             s.name: s
             for s in reversed(program.statements)
@@ -413,6 +414,17 @@ class _Checker:
             case ast.Detector() | ast.Observable():
                 for b in s.bits:
                     self.bit_ref(b)
+            case ast.DataQubits():
+                for ref in s.qubits:
+                    self.resolve(ref, "qubit", whole_register_ok=True)
+            case ast.CodeDistance():
+                first = self.code_distance
+                if first is None:
+                    self.code_distance = s
+                elif first is not s:  # a loop body is walked more than once
+                    self.error(
+                        s, f"the code distance is already declared at line {first.line}"
+                    )
 
     def include(self, s: ast.Include, top_level: bool) -> None:
         if not top_level:

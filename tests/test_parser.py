@@ -471,3 +471,47 @@ def test_format_ast_nests_bodies() -> None:
 
 def test_program_type() -> None:
     assert isinstance(parse("").program, Program)
+
+
+# --- fault-tolerance pragmas (Phase 8) -------------------------------------------
+
+
+def test_data_qubits_pragma() -> None:
+    stmt = only("#pragma data_qubits d[0], d[2] a")
+    assert stmt == ast.DataQubits(
+        (
+            Ref("d", Number(0, line=1, col=23), line=1, col=21),
+            Ref("d", Number(2, line=1, col=29), line=1, col=27),
+            Ref("a", line=1, col=32),
+        ),
+        line=1,
+        col=1,
+    )
+
+
+def test_code_distance_pragma() -> None:
+    assert only("#pragma code_distance 5") == ast.CodeDistance(5, line=1, col=1)
+
+
+@pytest.mark.parametrize(
+    ("src", "col", "message"),
+    [
+        ("#pragma data_qubits", 9, "data_qubits needs at least one qubit"),
+        (
+            "#pragma data_qubits d[x]",
+            21,
+            "invalid qubit reference 'd[x]'; expected name[i] or name",
+        ),
+        ("#pragma code_distance", 9, "usage: #pragma code_distance <d>, e.g. 3"),
+        ("#pragma code_distance 3 5", 9, "usage: #pragma code_distance <d>, e.g. 3"),
+        ("#pragma code_distance 0", 23, "code distance must be at least 1"),
+        (
+            "#pragma code_distance three",
+            23,
+            "code distance must be a non-negative integer, not 'three'",
+        ),
+    ],
+)
+def test_bad_ft_pragmas(src: str, col: int, message: str) -> None:
+    err = parse_error(src)
+    assert (err.line, err.col, err.message) == (1, col, message)
