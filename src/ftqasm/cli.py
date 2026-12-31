@@ -13,7 +13,12 @@ from ftqasm.ft_check import FtCheckError, FtReport, check_ft
 from ftqasm.ir import format_circuit
 from ftqasm.lexer import LexError
 from ftqasm.lower import lower
-from ftqasm.mapping import MappingError, coupling_edges, route_with_qiskit
+from ftqasm.mapping import (
+    MappingError,
+    coupling_edges,
+    route_fault_tolerantly,
+    route_with_qiskit,
+)
 from ftqasm.noise import NoiseModel, NoiseSpecError, parse_noise
 from ftqasm.parser import ParseError, ParseResult, parse
 from ftqasm.semantic import Analysis, analyze
@@ -34,6 +39,11 @@ DEVICE_HELP = (
     "fits), grid:<n>, or a fake IBM device such as fake_sherbrooke"
 )
 ROUTED_SKIP_B = "SWAPs move the data qubits during routing, so it is not run yet"
+ROUTERS = ("ftqasm", "qiskit")
+ROUTER_HELP = (
+    "ftqasm (default): SWAPs only, never lowering the circuit-level distance; "
+    "qiskit: Qiskit's transpile, the baseline"
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,11 +60,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also check fault tolerance and compute the circuit-level distance",
     )
-    subparsers.choices["check"].add_argument(
-        "--device", metavar="DEVICE", help=DEVICE_HELP + " (needs --ft)"
-    )
+    for name in ("check", "compile"):
+        sub = subparsers.choices[name]
+        suffix = " (needs --ft)" if name == "check" else ""
+        sub.add_argument("--device", metavar="DEVICE", help=DEVICE_HELP + suffix)
+        sub.add_argument(
+            "--router", choices=ROUTERS, default="ftqasm", help=ROUTER_HELP
+        )
     compile_parser = subparsers.choices["compile"]
-    compile_parser.add_argument("--device", metavar="DEVICE", help=DEVICE_HELP)
     compile_parser.add_argument(
         "--target", choices=TARGETS, required=True, help="output format"
     )
@@ -82,13 +95,13 @@ def main(argv: list[str] | None = None) -> int:
         noisy = type(args.noise) is not NoiseModel
         if noisy and args.target != "stim":
             parser.error("--noise only applies to --target stim")
-        return run_compile(args.path, args.target, args.noise, args.device)
+        return run_compile(args.path, args.target, args.noise, args.device, args.router)
     if args.command == "parse":
         return run_parse(args.path)
     if args.command == "check":
         if args.device and not args.ft:
             parser.error("--device only applies to check with --ft")
-        return run_check(args.path, args.ft, args.device)
+        return run_check(args.path, args.ft, args.device, args.router)
     return run_test(args.path)
 
 
@@ -100,7 +113,9 @@ def run_parse(path: str) -> int:
     return 0
 
 
-def run_check(path: str, ft: bool = False, device: str | None = None) -> int:
+def run_check(
+    path: str, ft: bool = False, device: str | None = None, router: str = "ftqasm"
+) -> int:
     result = read_and_parse(path)
     if result is None:
         return ERROR_EXIT_CODE
@@ -119,7 +134,7 @@ def run_check(path: str, ft: bool = False, device: str | None = None) -> int:
         print(f"{path}: note: inferred {inferred} detectors", file=sys.stderr)
     skip_b = None
     if device:
-        circuit = route(path, circuit, device)
+        circuit = route(path, circuit, device, router)
         if circuit is None:
             return ERROR_EXIT_CODE
         skip_b = ROUTED_SKIP_B
@@ -131,11 +146,16 @@ def run_check(path: str, ft: bool = False, device: str | None = None) -> int:
     return print_ft_report(path, report, circuit.code_distance)
 
 
-def route(path: str, circuit: ir.Circuit, device: str) -> ir.Circuit | None:
-    """Route onto `device` with Qiskit, printing a note. None after an error."""
+def route(
+    path: str, circuit: ir.Circuit, device: str, router: str = "ftqasm"
+) -> ir.Circuit | None:
+    """Route onto `device` with `router`, printing a note. None after an error."""
     try:
         edges = coupling_edges(device, len(circuit.qubits))
-        routed = route_with_qiskit(circuit, edges)
+        if router == "qiskit":
+            routed = route_with_qiskit(circuit, edges)
+        else:
+            routed = route_fault_tolerantly(circuit, edges)
     except ImportError as err:
         print(
             f"{path}: error: routing needs Qiskit ({err.name}); install the "
@@ -146,8 +166,9 @@ def route(path: str, circuit: ir.Circuit, device: str) -> ir.Circuit | None:
     except MappingError as err:
         print(f"{path}: error: {err}", file=sys.stderr)
         return None
+    who = "Qiskit" if router == "qiskit" else "the ftqasm router"
     print(
-        f"{path}: note: routed onto {device} with Qiskit: {routed.swaps} SWAPs, "
+        f"{path}: note: routed onto {device} with {who}: {routed.swaps} SWAPs, "
         f"depth {routed.depth}",
         file=sys.stderr,
     )
@@ -178,7 +199,11 @@ def print_ft_report(path: str, report: FtReport, expected: int | None) -> int:
 
 
 def run_compile(
-    path: str, target: str, noise: NoiseModel, device: str | None = None
+    path: str,
+    target: str,
+    noise: NoiseModel,
+    device: str | None = None,
+    router: str = "ftqasm",
 ) -> int:
     result = read_and_parse(path)
     if result is None:
@@ -201,7 +226,7 @@ def run_compile(
                 file=sys.stderr,
             )
     if device:
-        circuit = route(path, circuit, device)
+        circuit = route(path, circuit, device, router)
         if circuit is None:
             return ERROR_EXIT_CODE
     if target == "ir":
