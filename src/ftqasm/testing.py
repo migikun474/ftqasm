@@ -5,7 +5,7 @@ Tests live in the circuit file as `#pragma expect ...` lines. Each one becomes a
 phase). See docs/design.md for what each assertion checks.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +13,7 @@ import stim
 
 from ftqasm import ast, ir
 from ftqasm.backends.stim_backend import StimTargetError, to_stim
+from ftqasm.detectors import InferenceError, ensure_detectors
 from ftqasm.lexer import LexError
 from ftqasm.lower import lower
 from ftqasm.noise import Depolarizing
@@ -97,17 +98,30 @@ def _run(expect: ast.Expect, name: str, path: Path, circuit: ir.Circuit) -> Outc
     text = describe(expect)
     match expect:
         case ast.ExpectDeterministic():
-            reason = check_deterministic(circuit)
+            reason = _with_detectors(circuit, check_deterministic)
         case ast.ExpectQubits(count=count):
             reason = check_qubits(circuit, count)
         case ast.ExpectGateset(gates=gates):
             reason = check_gateset(circuit, gates)
         case ast.ExpectEquivalent(path=other):
-            reason = check_equivalent(circuit, path.parent / other)
+            reason = _with_detectors(
+                circuit, lambda c: check_equivalent(c, path.parent / other)
+            )
         case ast.ExpectDistance() | ast.ExpectFt():
             return Outcome(name, expect.line, text, SKIP, "needs Phase 8")
     status = PASS if reason is None else FAIL
     return Outcome(name, expect.line, text, status, reason or "")
+
+
+def _with_detectors(
+    circuit: ir.Circuit, check: Callable[[ir.Circuit], str | None]
+) -> str | None:
+    """Run `check` on the circuit, inferring its detectors first if it has none."""
+    try:
+        circuit, _ = ensure_detectors(circuit)
+    except InferenceError as err:
+        return f"cannot infer detectors: {err}"
+    return check(circuit)
 
 
 def describe(expect: ast.Expect) -> str:
@@ -185,8 +199,11 @@ def check_equivalent(circuit: ir.Circuit, other_path: Path) -> str | None:
     """See docs/design.md: tableaux for unitary programs, error models otherwise."""
     try:
         _, other = load(other_path)
+        other, _ = ensure_detectors(other)
     except LoadError as err:
         return f"cannot load {other_path}: {err}"
+    except InferenceError as err:
+        return f"cannot infer detectors for {other_path}: {err}"
     try:
         mine, theirs = to_stim(circuit), to_stim(other)
     except StimTargetError as err:
