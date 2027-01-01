@@ -334,3 +334,34 @@ distance: 2 (expected 3)
 
 In `surface_d3.qasm`, the Z order d2, d5, d1, d4 makes the hook Z1 Z4 instead: a
 vertical pair, across the logical. So the distance stays 3 and there are no warnings.
+
+## Phase 9: Fault-tolerance-aware mapping
+
+**What this phase does.** Real chips only let neighbouring qubits interact. IBM's
+heavy-hex chips give each qubit at most 3 neighbours, but a surface-code ancilla
+needs to touch 4 data qubits. A *router* fixes this by inserting SWAP gates that
+move qubits around. Phase 9 asks whether that routing keeps the code
+fault-tolerant, and builds a router that does.
+
+**The one idea to explain in an interview: a SWAP is a two-qubit fault location.**
+One fault on a SWAP can damage both qubits it moves. If both are data qubits lined
+up along a logical operator, that fault behaves like a badly ordered hook error,
+and the distance drops. Qiskit's router does not know about logical operators. It
+routes the distance-3 surface code with fewer SWAPs, but every result has distance
+2. The ftqasm router re-checks the distance after each SWAP it considers and
+prefers SWAPs with an *unused* qubit: a fault there harms only one real qubit,
+like an ordinary error. It keeps distance 3, at the cost of more SWAPs. That
+trade-off is the result.
+
+**A tiny worked example.** On a line of three physical qubits, `0 – 1 – 2`, a data
+qubit on 0 needs a CNOT with an ancilla on 2:
+
+```
+SWAP 0 1      // the data walks to qubit 1. If qubit 1 was unused, a fault here
+              // only ever hits the data qubit: harmless at distance 3
+CX   1 2      // now neighbours
+```
+
+If qubit 1 held another data qubit instead, a fault on that SWAP could flip both
+data qubits at once. That is exactly the kind of step the router refuses when it
+would lower the distance.
