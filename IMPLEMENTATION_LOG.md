@@ -11,7 +11,7 @@
 | 6. Circuit test runner | Complete |
 | 7. Detector inference | Complete |
 | 8. Fault-tolerance check pass | Complete |
-| 9. Fault-tolerance-aware mapping | Built; waiting for the owner to accept the table in `docs/report.md` |
+| 9. Fault-tolerance-aware mapping | Complete |
 | 10. IBM hardware experiment | Not started |
 
 ## Phase 0: Scaffold — 2026-12-31
@@ -596,7 +596,7 @@ runner tests, `docs/design.md`, `docs/language.md`, `IMPLEMENTATION_PLAN.md`,
 **Open (check-in):** the plan's question before step 3: may the router reorder CNOTs
 within a syndrome round, or only insert SWAPs?
 
-## Phase 9: steps 3–4, 2027-01-01 (waiting for the owner to accept the table)
+## Phase 9: steps 3–4, 2027-01-01
 
 **Owner decision at the step-2 check-in:** after seeing the baseline (Qiskit
 routing drops `surface_d3` from distance 3 to 2 on every device), the owner chose
@@ -650,5 +650,5 @@ Every routed circuit uses only device edges and stays deterministic.
   every gate on an edge, deterministic, SWAPs carry source positions); the "none
   found" report; a circuit with no observable; and the CLI with both routers.
 
-**Open:** the plan's "done" condition for Phase 9 is that the owner accepts the
-table in `docs/report.md`.
+**Accepted:** the owner accepted the table in `docs/report.md` on 2027-01-01, so
+Phase 9 is complete.

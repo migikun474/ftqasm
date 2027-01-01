@@ -33,7 +33,7 @@ ftqasm check --ft examples/bad_hook_order.qasm
 reports warnings at the CNOTs whose hook errors line up with a logical operator,
 and `distance: 2 (expected 3)`.
 
-Phase 9 maps circuits onto hardware connectivity. With `pip install -e ".[mapping]"`:
+Phase 9 (complete) maps circuits onto hardware connectivity. With `pip install -e ".[mapping]"`:
 
 ```bash
 ftqasm check --ft --device fake_sherbrooke --router qiskit examples/surface_d3.qasm
